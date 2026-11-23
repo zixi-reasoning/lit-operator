@@ -1,0 +1,13 @@
+# Generated output
+build/
+lib/
+
+# Objects and libraries
+*.o
+*.a
+*.so
+*.dylib
+
+# Build and OS noise
+*.log
+.DS_Store
