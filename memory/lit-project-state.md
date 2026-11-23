@@ -5,7 +5,7 @@ metadata:
   node_type: memory
   type: project
   originSessionId: 029df8ab-8a7d-443f-9b60-7a7acdfe3066
-  modified: 2026-11-23T10:33:47.494Z
+  modified: 2026-11-23T10:35:47.700Z
 ---
 
 **2026-11-23 C-only state, now with a working bare-metal VM.** The user first abandoned tape-out, then dropped hardware entirely: "现在不考虑做硬件了…硬件描述语言相关全部删掉，只留下C虚拟机". All HDL is gone — `rtl/`, `tests/`, `Makefile`, the Verilog/SystemVerilog modules, the Verilator unit test, and every RTL section in the docs. The tree is now a git repository, pushed private to `zixi-reasoning/lit-arch` on GitHub.
@@ -23,7 +23,7 @@ tools/{bench.sh,bench_lit.c,vm_check.c,boot_demo.c,elf_demo.c,
 docs/{cn,en}/{architecture.md,lit.md,isa.md,vm.md,qemu.md}
 ```
 
-The project was renamed from TypeBall to LIT on 2026-11-23. The single source directory is `/Users/lizixi/Desktop/lit-arch`; the QEMU 10.0.2 tree is now nested at `/Users/lizixi/Desktop/lit-arch/qemu/`, with relative model symlinks under `qemu/hw/lit/model/`. The old `/Users/lizixi/Desktop/lit-qemu` checkout and its `typeball-qemu` symlink were deleted on 2026-11-23 at the user's request ("桌面上有个老QEMU，把老QEMU干掉"). The `TypeBall -> lit-arch` compatibility symlink remains only because the running session's cwd resolves through the old path. `docs/{en,cn}/architecture.md` presents the algorithm-convergence rationale; see [[lit-formal-core]].
+The project was renamed from TypeBall to LIT on 2026-11-23. The single source directory is `/Users/lizixi/Desktop/lit-arch`; the QEMU 10.0.2 tree is now nested at `/Users/lizixi/Desktop/lit-arch/qemu/`, with relative model symlinks under `qemu/hw/lit/model/`. The old `/Users/lizixi/Desktop/lit-qemu` checkout, its `typeball-qemu` symlink, the old `TypeBall -> lit-arch` alias, and the stale `lit-arch-2026-11-23.tar.gz` were all deleted on 2026-11-23 at the user's request ("旧的全清理掉"), leaving only `/Users/lizixi/Desktop/lit-arch` as the live tree (not re-archived). `docs/{en,cn}/architecture.md` presents the algorithm-convergence rationale; see [[lit-formal-core]].
 
 - **CPU (`M`)**: 128 cores, each with `x0..x30`, SP, NZCV, PC, halt bit, EL1 `vbar/elr/esr/far/spsr/daif`, running over an attached RAM. `LIT_N=128`, `LIT_REGS=32`, `LIT_PROG_MAX=4096`, **`sizeof(M)=55,744`**, static/global.
 - **Von Neumann fetch**: with RAM attached, PC is a real address; `prog[4096]` is a 16 KiB instruction window refilled from RAM (`pc & ~0x3FFF`). Stores into the window invalidate it, so self-modifying code works. No RAM → legacy PC-as-offset mode.
