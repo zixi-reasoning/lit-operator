@@ -7,6 +7,8 @@
  * main is void main(void): the LIT C ABI has no argument or return
  * registers, because x0..x3 belong to the machine. */
 
+#include "lit_mmio.h"
+
     .section .text.entry, "ax", @progbits
     .global _start
     .type _start, %function
@@ -19,9 +21,13 @@ _start:
 1:
     bl      main
 
-    /* main returned without powering off: exit with code 0. */
-    movz    x4, #0x4000, lsl #16
-    add     x4, x4, #0x3000
+    /* main returned without powering off: exit with code 0.  The
+     * address comes from the shared board header, so a future MMIO move
+     * cannot leave this fallback pointing at the old page. */
+    movz    x4, #(LIT_SOC_EXIT_BASE & 0xffff)
+    movk    x4, #((LIT_SOC_EXIT_BASE >> 16) & 0xffff), lsl #16
+    movk    x4, #((LIT_SOC_EXIT_BASE >> 32) & 0xffff), lsl #32
+    movk    x4, #((LIT_SOC_EXIT_BASE >> 48) & 0xffff), lsl #48
     str     wzr, [x4]
 2:
     b       2b

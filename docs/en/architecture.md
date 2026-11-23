@@ -58,17 +58,17 @@ another finite `L`.
 The naming length is not decoration. Finiteness and discreteness only mean
 something if a state can be written down, enumerated, compared, and counted.
 `L` bounds that name. In this build the choice shows up twice: an AArch64
-instruction is a 32-bit word, and each hart names 32 architectural registers
+instruction is a 32-bit word, and each lane names 32 architectural registers
 (`x0..x30` plus SP). A program is therefore a finite sequence of 32-bit
-symbols, and a hart's visible state is a finite vector of symbols. The C model
-uses 64-bit register storage and 128 harts as concrete engineering choices;
+symbols, and a lane's visible state is a finite vector of symbols. The C model
+uses 64-bit register storage and 128 lanes per vCPU as concrete engineering choices;
 they do not change the formal shape `S = (X, F)`.
 
 ## 3. Finiteness
 
 Finiteness is enforced at every level:
 
-- 128 harts, 32 registers per hart, 64-bit words: a finite state space.
+- 128 lanes, 32 registers per lane, 64-bit words: a finite state space per vCPU.
 - One shared instruction window and one finite RAM: a finite program and
   finite data.
 - An integer-valued distance with positive weights: only finitely many
@@ -117,9 +117,11 @@ One cycle is defined precisely:
 1. snapshot the old `V` and the weights;
 2. compute every next value from the old snapshot and the current transition
    data;
-3. execute exactly one official AArch64 instruction on every live hart;
-4. install the next `V` into `x0` of every slot, including halted slots, and
-   record the weighted Hamming distance.
+3. issue exactly one official AArch64 instruction to the whole robot group
+   (one shared PC, one fetch, 128 lanes);
+4. install the next `V` into `x0` of every lane; the graph commit is global
+   over all 128 slots; record the weighted Hamming distance over all 128
+   slots.
 
 The A64 effects of a step — register writes, PC, RAM, MMIO — happen during
 step 3, not at commit. Commit installs `V` and measures `d`; it does not
@@ -132,64 +134,57 @@ state that the model consults, and no floating-point path.
 
 The outer iteration is a lockstep cycle. `m_step()` performs one full cycle;
 `m_cycle_begin()`, `m_cycle_step()`, and `m_cycle_commit()` expose the same
-cycle for a host that schedules harts one at a time. The graph transition and
-the distance are identical for every hart order, because:
+cycle as an explicit issue/commit split. The group issues one instruction;
+the graph transition and the distance are fixed by the start-of-cycle
+snapshot, because:
 
 - every `V_next` was computed from the old snapshot when the cycle began;
-- each `x0` is installed once, at commit, for every slot including halted
-  ones;
+- each `x0` is installed once, at commit; the graph commit is global over
+  all 128 slots;
 - the distance is computed once, at commit.
 
-The A64 effects of a step — registers, PC, RAM, MMIO — take effect when that
-hart is stepped, exactly as in the reference `m_step()`. Registers are
-per-hart, so their final values do not depend on step order. A guest that
-exchanges data through shared RAM must synchronize: two unsynchronized
-accesses to one word then interleave in step order, just as they do on any
-shared-memory machine.
+The A64 effects of a step — lane registers, the shared PC, RAM, MMIO — take
+effect when the group issues. The cycle snapshot lives in each `M`, so two
+`M` instances may have cycles open at once. The calls for one `M` must still
+be serialized because its register file and 16 KiB fetch window are shared.
 
-The host must also serialize the calls on one machine lock, because the `V`
-snapshot and the 16 KiB fetch window are process-wide static state. Under
-that lock a VMM may schedule the harts in any order and still obtain the same
-`V` and distance for the cycle. That graph-level property is architectural,
-not a scheduling accident. Genuinely concurrent execution would need per-hart
-fetch windows and is a later performance project, not a semantic change.
+### 5.1 Broadcast: the automatic group issue
 
-### 5.1 Broadcast: the automatic issue port
+The lanes share one PC, one program store, and one 16 KiB fetch window. Every
+cycle, the hardware fetches the one instruction word and issues it to all 128
+lanes. This is the broadcast, and it is automatic: it is the instruction port
+of the vCPU, performed on every step. It is not an instruction a guest writes.
+A guest writes an ordinary A64 program; it has no broadcast opcode, broadcast
+register, or broadcast MMIO page to reach for. There is nothing for a user to
+program, and therefore nothing a user program can hard-code around.
 
-The harts share one program store and one 16 KiB fetch window. Every cycle,
-the hardware issues the instruction at each live hart's PC from that shared
-store into that hart's execution slot. This is the broadcast, and it is
-automatic: it is the instruction port of the machine, performed on every
-step. It is not an instruction a guest writes. A guest writes an ordinary
-A64 program; it has no broadcast opcode, broadcast register, or broadcast
-MMIO page to reach for. There is nothing for a user to program, and
-therefore nothing a user program can hard-code around.
+The 128 lanes are independent execution contexts for data: each has its own
+registers, SP, NZCV, DAIF, and SPSR. They are not independent control
+contexts: there is no per-lane PC, early halt, or wait. Broadcast is the
+shared issue stream, not one lane doing the work while the other 127 watch.
+Because the graph edges live in `x1`/`x2`, one shared A64 write moves every
+lane's edge it applies to; the next cycle commits the new topology. There is
+no host loop over slots, no graph MMIO page, and no mode bit.
 
-The 128 issue slots are independent: each hart has its own registers, SP,
-PC, NZCV, and halt bit. Broadcast is the shared issue stream, not one core
-doing the work while the other 127 watch. Because the graph edges live in
-`x1`/`x2`, the same automatic issue lets each hart derive its own topology
-from `MPIDR_EL1` and write its own `x1`/`x2`. One cycle's shared issue
-reconnects all 128 slots, and the next cycle commits the new topology.
-There is no host loop over slots, no graph MMIO page, and no mode bit.
-
-At the host level, `m_load_program()` installs the program that every hart
-runs from its own PC. `m_broadcast()` is only a host-side test shim that
-installs a one-word program and puts every hart at PC 0; no guest program
-calls it, and it is not part of the machine's programming model. The QEMU
-target makes the same property explicit: one QEMU vCPU per hart, a hardware
-barrier that admits one instruction slot per running hart per cycle, and a
-commit after every slot. The guest still writes only ordinary A64.
+At the host level, `m_load_program()` installs the shared program.
+`m_broadcast()` is only a host-side test shim that installs a one-word
+program and puts the group at PC 0; no guest program calls it, and it is not
+part of the machine's programming model. `MPIDR_EL1` identifies the vCPU, not
+the lane. The production SoC composes 128 such vCPUs; the QEMU target's 128
+QEMU vCPUs map to those 128 `M` instances, each internally a 128-lane group.
+The current SoC carries 128 vCPUs and the QEMU 128-vCPU record is re-run in
+this tree.
 
 Every word is official AArch64; the broadcast is a property of the shared
-program store and the global cycle, not a private opcode. Harts started at
-different entries may sit at different points in the same program, but the
-code store and the machine cycle remain shared.
+program store and the group issue, not a private opcode.
 
-### 5.2 Out-of-order execution: a four-state controller
+### 5.2 Out-of-order execution: a standalone four-state controller
 
-Out-of-order execution does not need a heuristic scheduler. It is a
-predecessor relation plus a deterministic state machine. For a micro-op
+Out-of-order execution is no longer part of the `M` cycle: the 128 lanes of
+one vCPU share one PC, so there is nothing to reorder inside a robot group.
+Modern-CPU scheduling belongs to the SoC's 128-vCPU layer. The module remains
+a standalone, separately checked adaptation. It does not need a heuristic
+scheduler. It is a predecessor relation plus a deterministic state machine. For a micro-op
 `f_i`, let `Pred(f_i)` be the operations whose results it reads and let `D_t`
 be the predecessors that have committed by time `t`. The op's remaining
 predecessor count is
@@ -229,8 +224,8 @@ occupancy, and critical-path priority are performance choices for a later
 layer, not conditions for correctness.
 
 This fits the LIT framework rather than replacing it. One cycle is a dataflow
-layer over the 128 slots: the broadcast and the V snapshot make every slot's
-operands available at the cycle boundary, so the slot operations have
+layer over the live set: the broadcast and the V snapshot make every live
+slot's operands available at the cycle boundary, so the live slot operations have
 `p_i = 0` and may be enumerated in any order with the same result. The
 four-state controller is the execution mechanism for a mapping; it does not
 change
@@ -242,16 +237,13 @@ V_{t+1} = V_t F_t.
 `include/lit_ooo.h` and `src/lit_ooo.c` implement the controller with static
 state and no allocator; `tools/ooo_check.c` checks the predecessor rule,
 out-of-order issue with in-order commit, external holds, cycle detection, the
-128-op limit, and repeatability. The machine wires this controller into
-every cycle: `m_cycle_begin` opens a 128-slot issue window with `p_i = 0`,
-`m_cycle_step` admits and executes each hart's single instruction in
-arrival order, and `m_cycle_commit` retires the window in slot order before
-installing `V_next`. Thus execution order is the hardware/VMM arrival order,
-commit order is fixed at `0..LIT_N-1`, and neither is guest-configurable.
-Out-of-order issue is the secondary adaptation to modern parallel CPUs, not
-a fourth architectural claim: it changes neither `V` nor `d`. A future
-multi-instruction window widens the same controller without changing the
-one-instruction-per-hart broadcast contract.
+128-op limit, and repeatability. It is no longer wired into the `M` cycle:
+all 128 lanes of a vCPU share one PC and issue one instruction together, so
+there is nothing to reorder inside a robot group. Out-of-order scheduling is
+a secondary adaptation at the SoC's 128-vCPU layer, not an architectural
+claim: it changes neither `V` nor `d`. A future multi-instruction window
+widens the same standalone controller without changing the one-group-issue
+contract.
 
 ## 6. The convergence certificate is external
 
@@ -260,8 +252,8 @@ special instruction. The machine supplies three things:
 
 - a finite, discrete state space;
 - an exact weighted-Hamming measurement at every cycle;
-- a sequential iteration whose graph transition is independent of hart step
-  order.
+- a sequential iteration whose graph transition is fixed by the
+  start-of-cycle snapshot and is independent of host scheduling.
 
 The guarantee that a particular `F` converges belongs to the algorithm
 designer as an **external certificate** about `F` and `d`. A typical
@@ -320,8 +312,8 @@ There is no enable bit, no mode switch, no graph MMIO page, and no host
 
 Two properties follow directly from the snapshot rule:
 
-- **parallel-safe state reads** — a hart cannot observe another hart's
-  half-written transition, because no transition is read until the next cycle;
+- **parallel-safe state reads** — no lane can observe a half-written
+  transition, because no transition is read until the next cycle;
 - **order-independent reconnection** — changing `F` during a cycle changes
   `F` for `A(t+1)`, not for the cycle that is already running.
 
@@ -362,7 +354,7 @@ stored.
 
 The "bipartite" picture is only a drawing: old slots on one side, new slots
 on the other, one arrow per new slot. The stored objects are two 128-entry
-arrays (in fact registers `x1` and `x2` of the 128 harts): for each row, one
+arrays (in fact registers `x1` and `x2` of the 128 lanes): for each row, one
 source index and one coefficient. Calling it a bipartite graph confuses a
 visualization with the representation.
 
@@ -383,23 +375,23 @@ What it buys:
 
 - exact convergence detection (`d = 0` or a cycle), with no tolerance, when
   every weight is positive;
-- a graph transition and distance independent of hart step order (A64 memory
-  effects follow the step order, as on any shared-memory machine);
-- the automatic issue port gives every running hart one instruction per
-  cycle from the shared program, so one topology pass can rewrite every
-  graph edge without user-written broadcast machinery;
-- a small, allocation-free state: `M` is 55,744 bytes and `LitSoc` is
-  1,170,664 bytes, both static;
+- a graph transition and distance fixed by the start-of-cycle snapshot,
+  independent of host scheduling;
+- the automatic group issue gives all 128 lanes one instruction per cycle
+  from the shared program, so one topology pass can rewrite every graph edge
+  without user-written broadcast machinery;
+- a small, allocation-free state: `M` is 127,800 bytes and `LitSoc` is
+  17,486,000 bytes (about 16.7 MiB), both static;
 - an ISA with no private encodings: every executed word is official AArch64,
-  and an unsupported word halts the hart;
+  and an unsupported word halts the group;
 - live reconnection with no extra device or mode.
 
 What it does not claim:
 
-- 128 harts are not a free 128× speedup; they are 128 coordinates of one
-  iteration;
-- the automatic broadcast is one instruction per hart per cycle, not a
-  magic whole-graph operation; a topology program still pays one
+- 128 lanes are not a free 128× speedup; they are 128 coordinates of one
+  iteration executed by one vCPU;
+- the automatic broadcast is one instruction per group per cycle, not a
+  magic whole-graph operation; a topology program still pays one shared
   instruction per edge and cannot be written by hand as a broadcast;
 - convergence is not automatic; it is certified per `F`;
 - this repository is not a solver, a SAT tool, or a deep-learning runtime.
@@ -410,8 +402,8 @@ What it does not claim:
 
 - `include/lit.h` — the CPU, the graph register map, the encoders, and the
   split-cycle API.
-- `src/lit.c` — the 128-hart model; `m_step()` is the reference cycle.
-- `include/lit_soc.h` and `src/lit_soc.c` — RAM, UART, timer, hart control,
+- `src/lit.c` — the one-vCPU 128-lane robot group; `m_step()` is the reference cycle.
+- `include/lit_soc.h` and `src/lit_soc.c` — RAM, UART, timer, vCPU control,
   poweroff, and the ELF image loader.
 - `docs/en/lit.md` — the operational description with code examples.
 - `docs/en/isa.md` — the official AArch64 subset and the exception model.

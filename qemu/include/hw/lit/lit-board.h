@@ -2,17 +2,22 @@
  * LIT board bridge
  *
  * QEMU's TCG backend and the LIT machine meet here.  The C model in
- * hw/lit/model/ owns the whole SoC: 128 harts, 1 MiB of RAM, UART,
- * timer, hart control, and poweroff.  The machine initializes one static
- * board and creates one QEMU vCPU per hart.  Each vCPU's helper enters
- * lit_board_vcpu_cycle(); a 128-way barrier collects one instruction
- * from every running hart, commits one machine cycle, and then lets
- * every vCPU continue from its own PC.
+ * hw/lit/model/ owns the board: native 1 MiB fallback RAM (a host may
+ * attach more, but this machine does not yet), UART, timer, vCPU
+ * control, and poweroff.  After M0a one M is one vCPU: 128 compute
+ * clusters (lanes) share one PC and one instruction stream, halt as a
+ * group, and hold the graph in their register files.
  *
- * That barrier is the hardware broadcast made visible to QEMU: the
- * translated program is shared, one instruction issue reaches all
- * running harts, and a guest never writes a broadcast instruction.  The
- * barrier is internal to the machine, not a guest-visible device.
+ * M0b composes 128 M on the board; M0c maps one QEMU vCPU to each
+ * 128-lane M, and M0.4 binds a QEMU-owned 8 GiB fixed-UMA region.  The
+ * 128-way barrier is the cycle boundary; each running hart steps its
+ * own M and the last arrival commits all M.  hello, broadcast, and
+ * allharts pass with 128 QEMU vCPUs.
+ *
+ * The barrier was meant to make the hardware broadcast visible to QEMU:
+ * the translated program is shared and one instruction issue reaches all
+ * running harts.  It is internal to the machine, not a guest-visible
+ * device.
  *
  * This is a CPU/SoC bridge, not a peripheral ABI.  The board is a CPU
  * and SoC, not a lane device.
@@ -30,24 +35,34 @@
 /* Zero the board, install the identity one-hot graph, stop every hart. */
 void lit_board_init(void);
 
+/* Bind QEMU-owned RAM to the model.  The buffer must satisfy
+ * lit_soc_attach_ram() (4 KiB aligned, 1 MiB..8 GiB). */
+bool lit_board_attach_ram(void *ram, uint64_t size);
+
 /* Load an ELF64 little-endian AArch64 ET_EXEC image into board RAM.
  * Returns true and writes the entry address, or false if the image is
  * rejected; on failure RAM is untouched. */
 bool lit_board_load_elf(const void *image, uint64_t size,
-                             uint32_t *entry);
+                             uint64_t *entry);
 
-/* Boot hart 0 at entry and leave harts 1..127 parked. */
-void lit_board_boot(uint32_t entry);
+/* Cold-boot the vCPU group at entry.  The M0a board carries one group;
+ * the pre-M0a bridge's per-hart park policy is M0c work. */
+void lit_board_boot(uint64_t entry);
 
-/* The flat 1 MiB instruction/data RAM, mapped at guest address zero. */
+/* The active instruction/data RAM, mapped at guest address zero.  It is
+ * the native 1 MiB fallback unless the board attaches host RAM through
+ * lit_soc_attach_ram().  The model-internal MMIO window starts at the
+ * 8 GiB boundary (0x2_0000_0000), but the QEMU machine still uses the
+ * fallback RAM. */
 void *lit_board_ram(void);
 size_t lit_board_ram_size(void);
 
 unsigned lit_board_hart_count(void);
-uint32_t lit_board_hart_pc(unsigned hart);
+uint64_t lit_board_hart_pc(unsigned hart);
 bool lit_board_hart_running(unsigned hart);
 
-/* Register one QEMU vCPU with the board.  Hart h is served by vCPU h. */
+/* Register one QEMU vCPU with the pre-M0a bridge.  Slot h is the hart
+ * index of the old mapping; M0c maps one QEMU vCPU to one 128-lane M. */
 struct CPUState;
 void lit_board_register_vcpu(struct CPUState *cs, unsigned hart);
 

@@ -3,22 +3,21 @@
  * Three architectural claims are hardwired into every cycle; software
  * cannot configure any of them:
  *
- *   1. broadcast      one shared program issues once on every live hart
- *                     in every cycle; there is no broadcast instruction;
- *   2. dynamic graph  x1/x2 are read from the same register file and an
- *                     A64 write moves data along the new edge next cycle;
+ *   1. broadcast      one shared program issues once on the whole robot
+ *                     group in every cycle; there is no broadcast
+ *                     instruction;
+ *   2. dynamic graph  x1/x2 are read from the same register file; one
+ *                     A64 write moves every lane's edge next cycle;
  *   3. Hamming        every commit measures weighted Hamming distance
  *                     from the x3 weights; there is no mode.
  *
- * Out-of-order issue is the secondary adaptation to modern parallel CPUs,
- * not a fourth architectural claim: every cycle opens a slot-op window
- * with p_i = 0, executes harts in arrival order, and retires in slot order
- * 0..LIT_N-1 without changing V or d.
+ * Out-of-order issue is no longer part of the M cycle: the robot group
+ * shares one PC, so there is nothing to reorder inside a vCPU.  The
+ * standalone lit_ooo module and its own check remain.
  *
- * This program runs one sequence that exercises the three claims and the
- * secondary control path on the same machine.  It is the acceptance check
- * for the "dumb interface": the guest gets none of them as an opcode, MMIO
- * register, or mode bit.
+ * This program runs one sequence that exercises the three claims on the
+ * same machine.  It is the acceptance check for the "dumb interface":
+ * the guest gets none of them as an opcode, MMIO register, or mode bit.
  *
  * Build:
  *   cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
@@ -28,7 +27,6 @@
  */
 
 #include "lit.h"
-#include "lit_ooo.h"
 
 #include <stdio.h>
 
@@ -55,33 +53,22 @@ static int checks;
     }                                                                 \
 } while (0)
 
-/* Step one cycle with harts arriving in reverse order.  The result must
- * be the same as m_step(), and the issue order must be the arrival
- * order while the commit order stays ascending. */
-static uint64_t step_reverse(void) {
-    uint64_t d;
-
-    CHECK(m_cycle_begin(&m));
-    for (int c = LIT_N - 1; c >= 0; --c)
-        m_cycle_step(&m, c);
-    d = m_cycle_commit(&m);
-
-    CHECK(lit_ooo_issued_count() == LIT_N);
-    CHECK(lit_ooo_committed_count() == LIT_N);
-    CHECK(lit_ooo_issue_order(0) == LIT_N - 1);
-    CHECK(lit_ooo_issue_order(LIT_N - 1) == 0);
-    CHECK(lit_ooo_commit_order(0) == 0);
-    CHECK(lit_ooo_commit_order(LIT_N - 1) == LIT_N - 1);
-    return d;
+static uint64_t step_group(void) {
+    m_step(&m);
+    return m_graph_distance(&m);
 }
 
 int main(void) {
     uint32_t prog[] = {
-        lit_a64_movz(0, 4, 1, 0),        /* cycle 1: x4 = 1           */
-        lit_a64_movz(0, LIT_GRAPH_SRC, 0, 0),   /* cycle 2: x1 = 0   */
-        lit_a64_movz(0, LIT_GRAPH_GAIN, 1, 0),  /* cycle 3: x2 = 1   */
-        lit_a64_add_imm(0, 4, 4, 1, 0),  /* cycle 4: x4 += 1          */
-        lit_a64_hlt(0)                   /* cycle 5: halt             */
+        lit_a64_movz(0, 4, 1, 0),               /* cycle 1: x4 = 1       */
+        lit_a64_movz(0, LIT_GRAPH_SRC, 0, 0),   /* cycle 2: x1 = 0       */
+        lit_a64_movz(0, LIT_GRAPH_GAIN, 1, 0),  /* cycle 3: x2 = 1       */
+        lit_a64_add_imm(0, 4, 4, 1, 0),         /* cycle 4: x4 += 1      */
+        lit_a64_hlt(0)                          /* cycle 5: halt         */
+    };
+    uint32_t ring_prog[] = {
+        lit_a64_add_imm(0, LIT_GRAPH_SRC, LIT_GRAPH_SRC, 1, 0),
+        lit_a64_hlt(0)
     };
     uint64_t d;
 
@@ -100,44 +87,80 @@ int main(void) {
     CHECK_EQ(m_load_program(&m, prog, 5), 5);
 
     /* Cycle 1: ring transition V[0] -> V[127], distance 6: slot 0
-     * loses weight 1 and slot 127 gains weight 5.  Every hart executes
-     * the same MOVZ, so broadcast is automatic. */
-    d = step_reverse();
+     * loses weight 1 and slot 127 gains weight 5.  The shared MOVZ
+     * reaches all 128 lanes. */
+    d = step_group();
     CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
     CHECK_EQ(m.x[0][LIT_GRAPH_V], 0);
     CHECK_EQ(d, 6);
-    for (int c = 0; c < LIT_N; ++c)
-        CHECK(m.x[c][4] == 1);
-    printf("pillars: broadcast   128/128 harts issued the shared MOVZ\n");
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK(m.x[l][4] == 1);
+    printf("pillars: broadcast   128/128 lanes issued the shared MOVZ\n");
     printf("pillars: hamming     weighted distance = 6\n");
 
     /* Cycle 2: the MOVZ writes x1=0, but this cycle's graph still used
      * the ring snapshot.  The one-hot value moves 127 -> 126. */
-    d = step_reverse();
+    d = step_group();
     CHECK_EQ(m.x[126][LIT_GRAPH_V], 1);
     CHECK_EQ(m.x[127][LIT_GRAPH_V], 0);
     CHECK_EQ(d, 6);
 
     /* Cycle 3: the x1=0 write is now read by every slot, so
      * V_next[i] = old V[0] = 0.  The reconnection was automatic. */
-    d = step_reverse();
-    for (int c = 0; c < LIT_N; ++c)
-        CHECK(m.x[c][LIT_GRAPH_V] == 0);
+    d = step_group();
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK(m.x[l][LIT_GRAPH_V] == 0);
     CHECK_EQ(d, 1);
     printf("pillars: dynamic graph  x1 write applied on the next cycle\n");
 
-    /* Cycle 4: every hart increments x4 again. */
-    d = step_reverse();
-    for (int c = 0; c < LIT_N; ++c)
-        CHECK(m.x[c][4] == 2);
+    /* Cycle 4: every lane increments x4 again. */
+    d = step_group();
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK(m.x[l][4] == 2);
     CHECK_EQ(d, 0);
-    printf("pillars: out-of-order  127..0 issued, 0..127 committed (secondary)\n");
+    printf("pillars: all lanes     128/128 executed the shared ADD\n");
 
     /* Cycle 5: halt.  The graph still commits once, then done rises. */
-    (void)step_reverse();
+    (void)step_group();
     CHECK(m_done(&m));
 
-    printf("pillars: three claims + secondary control on one machine, "
+    /* A per-lane src increment rewrites all 128 edges at once.  The
+     * first commit still uses the old identity map; the second moves
+     * the one-hot value into slot 127 with weight 5. */
+    m_clear(&m);
+    m_graph_init(&m);
+    for (int i = 0; i < LIT_N; ++i)
+        CHECK(m_graph_set_edge(&m, i, (uint32_t)i, 1));
+    m.x[0][LIT_GRAPH_V] = 1;
+    m.x[127][LIT_GRAPH_WEIGHT] = 5;
+    CHECK_EQ(m_load_program(&m, ring_prog, 2), 2);
+    d = step_group();
+    CHECK_EQ(d, 0);
+    CHECK_EQ(m.x[0][LIT_GRAPH_V], 1);
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK_EQ(m.x[l][LIT_GRAPH_SRC], (uint64_t)l + 1u);
+    d = step_group();
+    CHECK(m_done(&m));
+    CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
+    CHECK_EQ(d, 6);
+    printf("pillars: per-lane src  one ADD reconnected all 128 edges\n");
+
+    /* One-step collapse: every slot reads slot 0 with gain 1.  All 128
+     * lanes become old V[0] in one commit; d = 127. */
+    m_clear(&m);
+    m_graph_init(&m);
+    for (int i = 0; i < LIT_N; ++i)
+        CHECK(m_graph_set_edge(&m, i, 0, 1));
+    m.x[0][LIT_GRAPH_V] = 1;
+    CHECK_EQ(m_load_program(&m, (const uint32_t[]){ lit_a64_hlt(0) }, 1), 1);
+    d = step_group();
+    CHECK(m_done(&m));
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK_EQ(m.x[l][LIT_GRAPH_V], 1u);
+    CHECK_EQ(d, 127);
+    printf("pillars: collapse     128 slots in one step, d = 127\n");
+
+    printf("pillars: three claims on one robot group, "
            "%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

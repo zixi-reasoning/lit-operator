@@ -1,10 +1,12 @@
-/* vm_check.c - bare-metal verification for the LIT CPU.
+/* vm_check.c - bare-metal verification for the LIT vCPU.
  *
  * This is not a unit-test framework.  It is one program that boots the
- * 128-core machine in both modes, runs real A64 words out of attached
- * RAM, and checks the architectural results: the legacy graph ring, the
- * 16 KiB fetch window, unaligned loads and stores, SP writeback, MMIO,
- * self-modifying code, and EL1 synchronous exceptions.
+ * one-vCPU robot group (128 lanes sharing one PC) in both memory modes,
+ * runs real A64 words out of attached RAM, and checks the architectural
+ * results: the legacy graph ring, the 16 KiB fetch window, unaligned
+ * loads and stores, SP writeback, all-lane MMIO, self-modifying code,
+ * and EL1 synchronous exceptions with scalar ELR/ESR/FAR and per-lane
+ * SPSR.
  *
  * Build and run:
  *   ./sw/build.sh
@@ -76,22 +78,13 @@ static void put_code(uint32_t addr) {
         put32(addr + (uint32_t)i * 4u, code[i]);
 }
 
-/* A cold machine with RAM attached.  Only core 0 runs, at `entry`. */
+/* A cold machine with RAM attached.  One shared PC starts the whole
+ * group at `entry`; every lane is live. */
 static void vm_cold(uint32_t entry) {
     m_clear(&m);
     memset(ram, 0, sizeof ram);
     CHECK(m_attach_memory(&m, ram, sizeof ram, 0, 0, 0));
-    m_set_pc(&m, 0, entry);
-    for (int c = 1; c < LIT_N; ++c)
-        m.halted[c] = 1;
-}
-
-/* A cold machine with every core running at `entry`. */
-static void vm_cold_all(uint32_t entry) {
-    m_clear(&m);
-    memset(ram, 0, sizeof ram);
-    CHECK(m_attach_memory(&m, ram, sizeof ram, 0, 0, 0));
-    m_set_pc(&m, 0, entry);
+    m_set_pc(&m, entry);
 }
 
 static uint64_t reg(int core, int r) {
@@ -134,19 +127,20 @@ static void test_legacy_program(void) {
     CHECK_EQ(m_load_program(&m, prog, 3), 3);
     m_run(&m, 8);
     CHECK_EQ(m_done(&m), 1);
-    CHECK_EQ(reg(0, 4), 0x40000000u);
-    CHECK_EQ(reg(0, 5), 0x40000003u);
-    CHECK_EQ(reg(7, 4), 0x40000007u);
-    CHECK_EQ(reg(7, 5), 0x4000000Au);
+    /* MPIDR_EL1 is the vCPU id, and every lane of one M reads it. */
+    for (int l = 0; l < LIT_N; ++l) {
+        CHECK_EQ(reg(l, 4), 0x40000000u);
+        CHECK_EQ(reg(l, 5), 0x40000003u);
+    }
 
-    /* A bad branch target still freezes the machine, as before. */
+    /* A bad branch target still freezes the group, as before. */
     m_clear(&m);
     prog[0] = lit_a64_b(0x1000);
     prog[1] = lit_a64_hlt(0);
     CHECK_EQ(m_load_program(&m, prog, 2), 2);
     m_run(&m, 4);
     CHECK_EQ(m_done(&m), 1);
-    CHECK_EQ(m_get_pc(&m, 0), 0u);
+    CHECK_EQ(m_get_pc(&m), 0u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -326,6 +320,22 @@ static void test_load_store(void) {
     CHECK_EQ(reg(0, 6), 0x7Fu);
 }
 
+/* A legal LDR literal with a negative imm19: the address arithmetic
+ * must treat the sign-extended offset as unsigned before shifting. */
+static void test_negative_literal(void) {
+    vm_cold(0x200);
+    put32(0x1FC, 0xDEADBEEFu);
+
+    begin();
+    emit(lit_a64_ldr_literal(0, 5, -4));   /* LDR W5, [PC-4] */
+    emit(lit_a64_hlt(0));
+    put_code(0x200);
+
+    m_run(&m, 4);
+    CHECK_EQ(m_done(&m), 1);
+    CHECK_EQ(reg(0, 5), 0xDEADBEEFu);
+}
+
 /* Hand-encode a register-offset load/store with an arbitrary option
  * field, so the tests can cover UXTW/SXTW/SXTX and reserved options. */
 static uint32_t ldst_reg_word(
@@ -357,7 +367,8 @@ static void test_load_store_reg_offset(void) {
     ram[0x3002] = 0x5A;
     ram[0x300E] = 0x80;                  /* signed byte */
     ram[0x2FF0] = 0x42;                  /* base - 16 */
-    m_set_sp(&m, 0, 0x3000);
+    for (int l = 0; l < LIT_N; ++l)
+        m_set_sp(&m, l, 0x3000);         /* lane-identical group state */
 
     begin();
     emit(lit_a64_movz(1, 4, 0x3000, 0));  /* base */
@@ -453,7 +464,8 @@ static void test_load_store_reg_offset(void) {
 
 static void test_sp(void) {
     vm_cold(0);
-    m_set_sp(&m, 0, 0x1000);
+    for (int l = 0; l < LIT_N; ++l)
+        m_set_sp(&m, l, 0x1000);
     begin();
     emit(lit_a64_movz(1, 5, 0x55, 0));
     emit(lit_a64_str_imm(3, 5, 31, 8));        /* [sp+8] */
@@ -464,8 +476,10 @@ static void test_sp(void) {
     put_code(0);
     m_run(&m, 20);
     CHECK_EQ(m_done(&m), 1);
-    CHECK_EQ(m_get_sp(&m, 0), 0x1010u);
-    CHECK_EQ(reg(0, 6), 0x55u);
+    for (int l = 0; l < LIT_N; ++l) {
+        CHECK_EQ(m_get_sp(&m, l), 0x1010u);
+        CHECK_EQ(reg(l, 6), 0x55u);
+    }
     CHECK_EQ(get32(0x1008), 0x55u);
     CHECK_EQ(get32(0x1008), 0x55u);
 }
@@ -509,8 +523,6 @@ static void test_mmio(void) {
     m_clear(&m);
     memset(ram, 0, sizeof ram);
     CHECK(m_attach_memory(&m, ram, sizeof ram, bus_read, bus_write, &bus));
-    for (int c = 1; c < LIT_N; ++c)
-        m.halted[c] = 1;
 
     begin();
     emit(lit_a64_movz(1, 4, 0x4000, 1));  /* x4 = 0x40000000 */
@@ -523,103 +535,123 @@ static void test_mmio(void) {
 
     CHECK_EQ(m_done(&m), 1);
     CHECK_EQ(reg(0, 5), 0x123456789ABCDEF0ull);
-    CHECK_EQ(bus.reads, 1);
-    CHECK_EQ(bus.writes, 1);
+    /* Every live lane executes the load and the store: the group does
+     * not coalesce device accesses in M0a. */
+    CHECK_EQ(bus.reads, LIT_N);
+    CHECK_EQ(bus.writes, LIT_N);
     CHECK_EQ(bus.last_addr, 0x40000000u);
     CHECK_EQ(bus.last_value, 0x77u);
 }
 
 /* ------------------------------------------------------------------ */
-/* 5. 128 cores, MPIDR, and per-core PCs                              */
+/* 5. one shared PC, all lanes, MPIDR, per-lane flags                 */
 /* ------------------------------------------------------------------ */
 
-static void test_all_cores(void) {
-    vm_cold_all(0);
+static void test_group_lanes(void) {
+    /* The shared program is the broadcast: every lane executes the
+     * same MRS/ADD/HLT.  MPIDR is the vCPU id in all lanes. */
+    vm_cold(0);
+    begin();
+    emit(lit_a64_mrs_coreid(4));
+    emit(lit_a64_add_imm(1, 5, 4, 3, 0));
+    emit(lit_a64_hlt(0));
+    put_code(0);
+    m_run(&m, 8);
+    CHECK_EQ(m_done(&m), 1);
+    CHECK_EQ(m_get_pc(&m), 8u);
+    for (int l = 0; l < LIT_N; ++l) {
+        CHECK_EQ(reg(l, 4), 0x40000000u);
+        CHECK_EQ(reg(l, 5), 0x40000003u);
+    }
+
+    /* A vCPU id changes MPIDR for every lane of this one M. */
+    vm_cold(0);
+    m_set_vcpu_id(&m, 5);
     begin();
     emit(lit_a64_mrs_coreid(4));
     emit(lit_a64_hlt(0));
     put_code(0);
     m_run(&m, 8);
     CHECK_EQ(m_done(&m), 1);
-    for (int c = 0; c < LIT_N; ++c)
-        CHECK_EQ(reg(c, 4), 0x40000000u | (uint32_t)c);
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK_EQ(reg(l, 4), 0x40000005u);
 
-    /* Divergent PCs: core c starts at 4*c and runs its own copy. */
+    /* Per-lane CSEL: lanes keep independent flags even though they
+     * share the instruction stream. */
     vm_cold(0);
-    for (int c = 1; c < LIT_N; ++c)
-        m.halted[c] = 0;
-    for (int c = 0; c < LIT_N; ++c) {
-        uint32_t base = (uint32_t)c * 16u;
-        put32(base + 0, lit_a64_movz(1, 5, (uint16_t)(0x100 + c), 0));
-        put32(base + 4, lit_a64_add_imm(1, 5, 5, 1, 0));
-        put32(base + 8, lit_a64_hlt(0));
-        m_set_pc(&m, c, base);
+    for (int l = 0; l < LIT_N; ++l) {
+        m_set_reg(&m, l, 4, (uint64_t)l);
+        m_set_reg(&m, l, 5, 0x100u + (uint64_t)l);
+        m.nzcv[l] = (l & 1) ? 0u : 4u;
     }
+    begin();
+    emit(lit_a64_csel(1, 6, 4, 5, LIT_COND_EQ));
+    emit(lit_a64_hlt(0));
+    put_code(0);
     m_run(&m, 8);
     CHECK_EQ(m_done(&m), 1);
-    for (int c = 0; c < LIT_N; ++c)
-        CHECK_EQ(reg(c, 5), (uint64_t)(0x101 + c));
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK_EQ(reg(l, 6),
+                 (l & 1) ? 0x100u + (uint64_t)l : (uint64_t)l);
 }
 
 /* ------------------------------------------------------------------ */
-/* 5b. per-hart lifecycle and the split machine cycle                 */
+/* 5b. vCPU lifecycle and the split machine cycle                     */
 /* ------------------------------------------------------------------ */
 
-static void test_core_control(void) {
+static void test_vcpu_control(void) {
     m_clear(&m);
-    for (int c = 1; c < LIT_N; ++c)
-        m_core_stop(&m, c);
 
-    m_core_reset(&m, 0, 0x1000);
-    CHECK(m_core_running(&m, 0));
-    CHECK_EQ(m_get_pc(&m, 0), 0x1000u);
+    m_vcpu_reset(&m, 0x1000);
+    CHECK(m_vcpu_running(&m));
+    CHECK_EQ(m_get_pc(&m), 0x1000u);
     CHECK_EQ(reg(0, 0), 0);
-    CHECK_EQ(reg(0, 4), 0);
+    CHECK_EQ(reg(127, 4), 0);
     CHECK_EQ(m_get_sp(&m, 0), 0);
-    CHECK_EQ(m_get_esr(&m, 0), 0);
+    CHECK_EQ(m_get_esr(&m), 0);
     CHECK(!m_done(&m));
-    CHECK_EQ(m_running_count(&m), 1);
 
-    /* A start preserves registers; a reset clears them. */
+    /* A start preserves every lane; a reset clears every lane. */
     m_set_reg(&m, 0, 4, 0x33);
+    m_set_reg(&m, 127, 4, 0x77);
     m_set_sp(&m, 0, 0x80000);
-    m_set_vbar(&m, 0, 0x2000);
-    m_core_stop(&m, 0);
-    CHECK(!m_core_running(&m, 0));
+    m_set_vbar(&m, 0x2000);
+    m_vcpu_stop(&m);
+    CHECK(!m_vcpu_running(&m));
     CHECK(m_done(&m));
-    CHECK_EQ(m_running_count(&m), 0);
 
-    m_core_start(&m, 0, 0x2000);
-    CHECK(m_core_running(&m, 0));
-    CHECK_EQ(m_get_pc(&m, 0), 0x2000u);
+    m_vcpu_start(&m, 0x2000);
+    CHECK(m_vcpu_running(&m));
+    CHECK_EQ(m_get_pc(&m), 0x2000u);
     CHECK_EQ(reg(0, 4), 0x33u);
+    CHECK_EQ(reg(127, 4), 0x77u);
     CHECK_EQ(m_get_sp(&m, 0), 0x80000u);
     CHECK(!m_done(&m));
-    CHECK_EQ(m_running_count(&m), 1);
 
-    m_core_reset(&m, 0, 0x3000);
-    CHECK(m_core_running(&m, 0));
-    CHECK_EQ(m_get_pc(&m, 0), 0x3000u);
+    m_vcpu_reset(&m, 0x3000);
+    CHECK(m_vcpu_running(&m));
+    CHECK_EQ(m_get_pc(&m), 0x3000u);
     CHECK_EQ(reg(0, 4), 0);
+    CHECK_EQ(reg(127, 4), 0);
     CHECK_EQ(m_get_sp(&m, 0), 0);
-    CHECK_EQ(m_get_esr(&m, 0), 0);
+    CHECK_EQ(m_get_esr(&m), 0);
     CHECK(!m_done(&m));
 
-    /* Bad hart numbers are no-ops. */
-    CHECK(!m_core_running(&m, -1));
-    CHECK(!m_core_running(&m, LIT_N));
-    m_core_reset(&m, -1, 0);
-    m_core_start(&m, LIT_N, 0);
-    m_core_stop(&m, LIT_N);
-    CHECK_EQ(m_running_count(&m), 1);
+    /* A null machine is a no-op. */
+    CHECK(!m_vcpu_running(0));
+    m_vcpu_reset(0, 0);
+    m_vcpu_start(0, 0);
+    m_vcpu_stop(0);
+    CHECK_EQ(m_get_pc(0), 0u);
+    CHECK_EQ(m_get_vcpu_id(0), 0u);
 }
 
 static void test_cycle_split(void) {
+    static M other;
     uint32_t hlt = lit_a64_hlt(0);
 
-    /* Same setup twice: once stepped in reverse hart order through the
-     * split API, once through m_step().  Both must produce the identical
-     * one-hot rotation and distance. */
+    /* Same setup twice: once through the split API, once through
+     * m_step().  Both produce the identical one-hot rotation. */
     m_clear(&m);
     m_graph_init(&m);
     for (int i = 0; i < LIT_N; ++i)
@@ -628,10 +660,9 @@ static void test_cycle_split(void) {
     CHECK_EQ(m_load_program(&m, &hlt, 1), 1);
 
     CHECK(m_cycle_begin(&m));
-    CHECK(!m_cycle_begin(&m));               /* one open cycle only */
-    for (int c = LIT_N - 1; c >= 0; --c)
-        m_cycle_step(&m, c);
-    m_cycle_step(&m, 0);                     /* repeated hart is ignored */
+    CHECK(!m_cycle_begin(&m));               /* one open cycle per M */
+    m_cycle_step(&m);
+    m_cycle_step(&m);                        /* repeated step is ignored */
     CHECK_EQ(m_cycle_commit(&m), 2);
     CHECK_EQ(m_cycle_commit(&m), 0);         /* already closed */
     CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
@@ -650,27 +681,78 @@ static void test_cycle_split(void) {
     CHECK_EQ(m_graph_distance(&m), 2);
     CHECK(m_done(&m));
 
-    /* A split cycle with only hart 0 live: the other 127 harts are not
-     * stepped, but every graph slot still commits. */
+    /* A group halted at the cycle boundary opens no cycle: done rises
+     * and no graph transition is committed. */
     m_clear(&m);
     m_graph_init(&m);
     for (int i = 0; i < LIT_N; ++i)
         CHECK(m_graph_set_edge(&m, i, (uint32_t)((i + 1) % LIT_N), 1));
     m.x[0][LIT_GRAPH_V] = 1;
-    for (int c = 1; c < LIT_N; ++c)
-        m_core_stop(&m, c);
-    CHECK_EQ(m_load_program(&m, &hlt, 1), 1); /* resets all harts live */
-    for (int c = 1; c < LIT_N; ++c)
-        m_core_stop(&m, c);
-    CHECK(m_cycle_begin(&m));
-    for (int c = 0; c < LIT_N; ++c)
-        m_cycle_step(&m, c);
-    CHECK_EQ(m_cycle_commit(&m), 2);
-    CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
+    CHECK_EQ(m_load_program(&m, &hlt, 1), 1);
+    m.halted = 1;
+    m.done = 0;
+    CHECK(!m_cycle_begin(&m));
+    CHECK(m_done(&m));
+    CHECK_EQ(m.x[0][LIT_GRAPH_V], 1);
+    CHECK_EQ(m.x[127][LIT_GRAPH_V], 0);
+
+    /* The graph commit is global: every lane's slot still transitions
+     * in the cycle that halts the group. */
+    m_clear(&m);
+    m_graph_init(&m);
+    CHECK(m_graph_set_edge(&m, 0, 1, 1));
+    CHECK(m_graph_set_edge(&m, 1, 0, 1));
+    m.x[0][LIT_GRAPH_V] = 1;
+    m.x[1][LIT_GRAPH_V] = 2;
+    CHECK_EQ(m_load_program(&m, &hlt, 1), 1);
+    m_step(&m);
+    CHECK_EQ(m.x[0][LIT_GRAPH_V], 2);
+    CHECK_EQ(m.x[1][LIT_GRAPH_V], 1);      /* graph transitioned */
+    CHECK_EQ(m_graph_distance(&m), 4);     /* both slots counted in d */
     CHECK(m_done(&m));
 
+    /* One-step collapse: every slot reads slot 0 with gain 1.  In one
+     * cycle all 128 slots become old V[0]; d = 127 for V0=1, others 0. */
+    m_clear(&m);
+    m_graph_init(&m);
+    for (int i = 0; i < LIT_N; ++i)
+        (void)m_graph_set_edge(&m, i, 0, 1);
+    m.x[0][LIT_GRAPH_V] = 1;
+    CHECK_EQ(m_load_program(&m, &hlt, 1), 1);
+    m_step(&m);
+    CHECK_EQ(m.x[0][LIT_GRAPH_V], 1);
+    CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
+    CHECK_EQ(m_graph_distance(&m), 127);
+    CHECK(m_done(&m));
+
+    /* Per-M cycle state: both machines open a cycle at the same time,
+     * and each commits its own identical ring result. */
+    m_clear(&m);
+    m_clear(&other);
+    m_graph_init(&m);
+    m_graph_init(&other);
+    for (int i = 0; i < LIT_N; ++i) {
+        CHECK(m_graph_set_edge(&m, i, (uint32_t)((i + 1) % LIT_N), 1));
+        CHECK(m_graph_set_edge(&other, i,
+                               (uint32_t)((i + 1) % LIT_N), 1));
+    }
+    m.x[0][LIT_GRAPH_V] = 1;
+    other.x[0][LIT_GRAPH_V] = 1;
+    CHECK_EQ(m_load_program(&m, &hlt, 1), 1);
+    CHECK_EQ(m_load_program(&other, &hlt, 1), 1);
+    CHECK(m_cycle_begin(&m));
+    CHECK(m_cycle_begin(&other));
+    m_cycle_step(&m);
+    m_cycle_step(&other);
+    CHECK_EQ(m_cycle_commit(&m), 2);
+    CHECK_EQ(m_cycle_commit(&other), 2);
+    CHECK_EQ(m.x[127][LIT_GRAPH_V], 1);
+    CHECK_EQ(other.x[127][LIT_GRAPH_V], 1);
+    CHECK(m_done(&m));
+    CHECK(m_done(&other));
+
     /* The SoC wrapper advances the timer once per committed split
-     * cycle, not once per hart. */
+     * cycle, not once per lane, and only vCPU 0 is live in M0a. */
     {
         static LitSoc tsoc;
         uint32_t prog[2];
@@ -683,15 +765,14 @@ static void test_cycle_split(void) {
         CHECK(m_mem_write(&tsoc.cpu, LIT_SOC_TIMER_BASE + LIT_SOC_TIMER_STEP,
                           4, 3));
         CHECK(lit_soc_cycle_begin(&tsoc));
-        for (int c = 0; c < LIT_N; ++c)
-            lit_soc_cycle_step(&tsoc, c);
+        lit_soc_cycle_step(&tsoc, 1);        /* no such vCPU: ignored */
+        lit_soc_cycle_step(&tsoc, 0);
         CHECK_EQ(lit_soc_cycle_commit(&tsoc), 0);
         CHECK_EQ(lit_soc_ticks(&tsoc), 3);
         CHECK(!m_done(&tsoc.cpu));
 
         CHECK(lit_soc_cycle_begin(&tsoc));
-        for (int c = 0; c < LIT_N; ++c)
-            lit_soc_cycle_step(&tsoc, c);
+        lit_soc_cycle_step(&tsoc, 0);
         CHECK_EQ(lit_soc_cycle_commit(&tsoc), 0);
         CHECK_EQ(lit_soc_ticks(&tsoc), 6);
         CHECK(m_done(&tsoc.cpu));
@@ -716,7 +797,7 @@ static void handler_esr_elr_far(void) {
 
 static void test_svc(void) {
     vm_cold(0);
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
 
     begin();
     emit(lit_a64_movz(1, 4, 1, 0));
@@ -744,12 +825,15 @@ static void test_svc(void) {
     CHECK_EQ(reg(0, 22), 0u);
     CHECK_EQ(reg(0, 24), 0xAAu);
     CHECK_EQ(reg(0, 25), 0xAAu);            /* flags survived ERET */
-    CHECK_EQ(m_get_spsr(&m, 0), 0x60000005u);  /* Z, C, M=EL1h */
+    /* Every lane executed the same flag-setting path and each lane owns
+     * its SPSR_EL1; the saved PSTATE is Z, C, M=EL1h. */
+    for (int l = 0; l < LIT_N; ++l)
+        CHECK_EQ(m_get_spsr(&m, l), 0x60000005u);
 }
 
 static void test_data_abort(void) {
     vm_cold(0);
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
     begin();
     emit(lit_a64_movz(1, 7, 0x20, 1));        /* x7 = 0x200000 */
     emit(lit_a64_ldr_imm(3, 8, 7, 0));
@@ -764,7 +848,7 @@ static void test_data_abort(void) {
     CHECK_EQ(reg(0, 8), 0u);
 
     vm_cold(0);
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
     begin();
     emit(lit_a64_movz(1, 7, 0x20, 1));
     emit(lit_a64_movz(1, 8, 0x55, 0));
@@ -781,7 +865,7 @@ static void test_data_abort(void) {
 
 static void test_undef_and_ifetch(void) {
     vm_cold(0);
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
     put32(0, 0x00000000u);
     put32(4, lit_a64_hlt(0));
     handler_esr_elr_far();
@@ -792,7 +876,7 @@ static void test_undef_and_ifetch(void) {
     CHECK_EQ(reg(0, 22), 0u);
 
     vm_cold(0x200000);
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
     handler_esr_elr_far();
     m_run(&m, 12);
     CHECK_EQ(m_done(&m), 1);
@@ -801,7 +885,7 @@ static void test_undef_and_ifetch(void) {
     CHECK_EQ(reg(0, 22), 0x200000u);
 
     vm_cold(0x102);                          /* misaligned PC */
-    m_set_vbar(&m, 0, 0x2000);
+    m_set_vbar(&m, 0x2000);
     handler_esr_elr_far();
     m_run(&m, 12);
     CHECK_EQ(m_done(&m), 1);
@@ -895,7 +979,9 @@ static void test_soc_bus(void) {
 
     CHECK_EQ(soc_read(LIT_SOC_SYSCON_BASE + LIT_SOC_SYSCON_MAGIC, 4),
              LIT_SOC_MAGIC);
-    CHECK_EQ(soc_read(LIT_SOC_SYSCON_BASE + LIT_SOC_SYSCON_HARTS, 4), LIT_N);
+    CHECK_EQ(soc_read(LIT_SOC_SYSCON_BASE + LIT_SOC_SYSCON_HARTS, 4),
+             LIT_SOC_VCPUS);
+    CHECK_EQ(LIT_SOC_VCPUS, 128u);
     CHECK_EQ(soc_read(LIT_SOC_SYSCON_BASE + LIT_SOC_SYSCON_RAM, 4),
              LIT_SOC_RAM_SIZE);
     CHECK_EQ(soc_read(LIT_SOC_SYSCON_BASE + LIT_SOC_SYSCON_VERSION, 4),
@@ -992,16 +1078,34 @@ static void test_soc_harts(void) {
     uint32_t prog[3];
 
     lit_soc_init(&soc);
-    CHECK(soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(3), 4, 0x30000u));
-    CHECK(lit_soc_hart_running(&soc, 3));
-    CHECK_EQ(lit_soc_hart_pc(&soc, 3), 0x30000);
-    CHECK_EQ(lit_soc_hart_entry(&soc, 3), 0x30000);
-    CHECK_EQ(soc_read(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(3), 4),
+    CHECK(soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(0), 4, 0x30000u));
+    CHECK(lit_soc_hart_running(&soc, 0));
+    CHECK_EQ(lit_soc_hart_pc(&soc, 0), 0x30000);
+    CHECK_EQ(lit_soc_hart_entry(&soc, 0), 0x30000);
+    CHECK_EQ(soc_read(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(0), 4),
+             0x30000u);
+    /* M0b: all 128 words are live, but the 1 MiB fallback has only
+     * three per-vCPU stack regions.  vCPU 1 starts; vCPU 3 is rejected
+     * because its stack region would overlap the image area. */
+    CHECK(m_mem_read(&soc.cpu, LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(1),
+                     4, &v));
+    CHECK_EQ(v, 0u);
+    CHECK(m_mem_read(&soc.cpu, LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(3),
+                     4, &v));
+    CHECK_EQ(v, 0u);
+    CHECK(soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(1), 4,
+                    0x30000u));
+    CHECK(!soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(3), 4,
+                     0x30000u));
+    CHECK(lit_soc_hart_running(&soc, 1));
+    CHECK_EQ(lit_soc_hart_entry(&soc, 1), 0x30000u);
+    CHECK_EQ(lit_soc_hart_pc(&soc, 1), 0x30000u);
+    CHECK_EQ(soc_read(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(1), 4),
              0x30000u);
     CHECK(!m_mem_read(&soc.cpu, LIT_SOC_HART_BASE + LIT_N * 4u, 4, &v));
-    CHECK(soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(3), 4, 0));
-    CHECK(!lit_soc_hart_running(&soc, 3));
-    CHECK_EQ(lit_soc_hart_entry(&soc, 3), 0);
+    CHECK(soc_write(LIT_SOC_HART_BASE + LIT_SOC_HART_ENTRY(0), 4, 0));
+    CHECK(!lit_soc_hart_running(&soc, 0));
+    CHECK_EQ(lit_soc_hart_entry(&soc, 0), 0);
 
     /* Three cycles of work: NOP, NOP, HLT. */
     prog[0] = lit_a64_nop();
@@ -1023,8 +1127,8 @@ static void test_soc_harts(void) {
 
     /* A guest write to the poweroff port ends the run with a code. */
     begin();
-    emit(lit_a64_movz(1, 4, 0x4000, 1));
-    emit(lit_a64_add_imm(1, 4, 4, 3, 1));        /* x4 = 0x40003000 */
+    emit(lit_a64_movz(1, 4, 2, 2));              /* x4 = 0x200000000 */
+    emit(lit_a64_add_imm(1, 4, 4, 3, 1));        /* x4 = 0x200003000 */
     emit(lit_a64_movz(0, 5, 7, 0));
     emit(lit_a64_str_imm(2, 5, 4, 0));
     CHECK(lit_soc_load_words(&soc, 0x30000, code, nwords));
@@ -1066,8 +1170,8 @@ static void test_soc_harts(void) {
     CHECK(lit_soc_load_words(&soc, 0x40000, code, nwords));
     lit_soc_boot(&soc, 0x40000);
     CHECK_EQ(lit_soc_run(&soc, 100), LIT_SOC_RUN_HALTED);
-    CHECK_EQ(m_get_esr(&soc.cpu, 0), ESR(0x25, 1, 0x45));
-    CHECK_EQ(m_get_far(&soc.cpu, 0), 0x50000000ull);
+    CHECK_EQ(m_get_esr(&soc.cpu), ESR(0x25, 1, 0x45));
+    CHECK_EQ(m_get_far(&soc.cpu), 0x50000000ull);
     CHECK_EQ(m_get_reg(&soc.cpu, 0, 20), ESR(0x25, 1, 0x45));
     CHECK_EQ(m_get_reg(&soc.cpu, 0, 21), 0x50000000ull);
 }
@@ -1196,7 +1300,7 @@ static void make_elf(uint8_t *img) {
 
 static void test_elf_loader(void) {
     static uint8_t img[0x120];
-    uint32_t entry = 0xDEADBEEFu;
+    uint64_t entry = 0xDEADBEEFu;
     const uint64_t n = sizeof img;
 
     lit_soc_init(&soc);
@@ -1305,6 +1409,35 @@ static void test_elf_loader(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 64-bit address surface: sizes and the public PC/entry APIs.         */
+/* ------------------------------------------------------------------ */
+
+static void test_wide_addresses(void) {
+    m_clear(&m);
+    m_set_pc(&m, 0x100000000ull);
+    CHECK_EQ(m_get_pc(&m), 0x100000000ull);
+
+    m_clear(&m);
+    m_vcpu_start(&m, 0x123456789ull);
+    CHECK_EQ(m_get_pc(&m), 0x123456789ull);
+
+    CHECK(lit_a64_adrp(0, 0x100000000ull, 0x100001000ull) != 0);
+    CHECK(lit_a64_adrp(0, 0, 0x200000000ull) == 0);
+
+    lit_soc_init(&soc);
+    lit_soc_start_hart(&soc, 0, 0x100002000ull);
+    CHECK_EQ(lit_soc_hart_entry(&soc, 0), 0x100002000ull);
+    CHECK_EQ(lit_soc_hart_pc(&soc, 0), 0x100002000ull);
+    /* Non-existent vCPUs do not alias vCPU 0. */
+    lit_soc_start_hart(&soc, 5, 0x100003000ull);
+    CHECK_EQ(lit_soc_hart_entry(&soc, 5), 0u);
+    CHECK_EQ(lit_soc_hart_pc(&soc, 5), 0u);
+
+    CHECK_EQ(sizeof(M), 127800u);
+    CHECK_EQ(sizeof(LitSoc), 17486000u);
+}
+
+/* ------------------------------------------------------------------ */
 
 int main(void) {
     printf("sizeof(M) = %zu bytes\n", sizeof(M));
@@ -1314,12 +1447,14 @@ int main(void) {
     test_legacy_program();
     test_fetch_window();
     test_load_store();
+    test_negative_literal();
     test_load_store_reg_offset();
     test_sp();
     test_mmio();
-    test_all_cores();
-    test_core_control();
+    test_group_lanes();
+    test_vcpu_control();
     test_cycle_split();
+    test_wide_addresses();
     test_svc();
     test_data_abort();
     test_undef_and_ifetch();

@@ -24,8 +24,10 @@
  * fifth state.
  *
  * The state is static: one schedule is open process-wide, there is no
- * allocator, and the module is not reentrant.  This is the control
- * layer for executing a mapping, not a change to
+ * allocator, and the module is not reentrant.  It is a standalone,
+ * secondary issue-control layer for a modern parallel CPU, not part of
+ * the M robot-group cycle (all 128 lanes of one vCPU share one PC) and
+ * not a change to
  *     V_{t+1} = V_t F_t.
  */
 
@@ -71,9 +73,10 @@ int lit_ooo_ready(int op);
 /* Execute one eligible op immediately: READY -> ISSUE -> EXEC in one
  * call.  The ISSUE state is transient, but the issue trace records this
  * op, and a later lit_ooo_tick() retires it at its program-order turn.
- * This is the form the LIT cycle uses: every slot op has p_i = 0 at the
- * cycle boundary, harts may arrive in any order, and commit stays in
- * slot order.  Returns 1 if the op was eligible, 0 otherwise. */
+ * The M robot-group cycle no longer calls this: one vCPU issues one
+ * shared instruction to all 128 lanes.  The function remains for a host
+ * that uses this standalone module, for example the 128-vCPU scheduling
+ * layer.  Returns 1 if the op was eligible, 0 otherwise. */
 int lit_ooo_execute(int op);
 
 /* State value, or -1 for an out-of-range op. */

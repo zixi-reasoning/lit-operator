@@ -19,7 +19,7 @@
 #define EXIT_CODE 0x600Du
 #define ENTRY_EXPECTED 0x10000u
 
-static LitSoc soc;                       /* 1.2 MiB: never on the stack */
+static LitSoc soc;                       /* 7.7 MiB: never on the stack */
 static uint8_t image[IMAGE_CAP];
 
 static int failures;
@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
         "graph: v 1 -> 0\n"
         "elf: ok\n";
     char out[256];
-    uint32_t entry = 0;
+    uint64_t entry = 0;
     uint64_t got;
     long n;
     int rc;
@@ -94,8 +94,8 @@ int main(int argc, char **argv) {
     check(lit_soc_console_available(&soc) == 0, "console drained");
 
     printf("%s", out);
-    printf("elf_demo: entry=0x%x exit=%u ticks=%llu %s\n",
-           entry, lit_soc_exit_code(&soc),
+    printf("elf_demo: entry=0x%llx exit=%u ticks=%llu %s\n",
+           (unsigned long long)entry, lit_soc_exit_code(&soc),
            (unsigned long long)lit_soc_ticks(&soc),
            failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;

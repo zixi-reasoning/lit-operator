@@ -3,18 +3,24 @@
 
 #include <stdint.h>
 
-/* LIT: one 128-core AArch64 processor.  Each core owns the integer
- * register file x0..x30, a stack pointer SP, an NZCV byte, a program
- * counter, and EL1 exception state.  Register 31 is XZR in most forms
- * and SP in the add/subtract-immediate and load/store base forms, exactly
- * as the A64 architecture says.  All cores share one von Neumann address
+/* LIT: one vCPU, a robot group of 128 compute clusters (lanes).  The
+ * lanes share one program counter and one instruction stream: every
+ * cycle issues the same A64 word to all 128 lanes, and HLT stops the
+ * whole group.  A lane owns the integer register file x0..x30, a stack
+ * pointer SP, an NZCV byte, DAIF, and SPSR_EL1; there is no per-lane PC
+ * and no per-lane early halt.  Register 31 is XZR in most forms and SP
+ * in the add/subtract-immediate and load/store base forms, exactly as
+ * the A64 architecture says.  The lanes share one von Neumann address
  * space: with RAM attached the PC is a real address, instructions are
  * fetched from RAM through the 16 KiB window below, and loads/stores use
  * the same bus.  Instructions are real 32-bit AArch64 words, not a
  * private 64-bit format.
  *
- * The same register files hold the LIT graph.  There is no second
- * state array and no second design:
+ * The SoC is 128 such vCPUs; this M models one of them.  MPIDR_EL1
+ * identifies the vCPU (m->id), not the lane.
+ *
+ * Lane i's register file holds graph slot i.  There is no second state
+ * array and no second design:
  *
  *     x0   V[i]                 potential of slot i (a natural number)
  *     x1   src[i]               source slot (low 7 bits)
@@ -28,13 +34,14 @@
  *
  * There is no summation, XOR, product-combine, or mode register.
  * x4..x30 remain ordinary A64 scratch registers.  A64 software writes
- * x1/x2 to reconnect the graph from computed results; the graph step
- * reads those words as F.  The machine cycle is one A64 issue plus one
- * graph transition over all 128 slots.
+ * x1/x2 to reconnect the graph from computed results; because all lanes
+ * execute the shared instruction stream, one A64 write moves every edge
+ * it applies to.  The machine cycle is one A64 group issue plus one
+ * global graph transition over all 128 slots.
  *
  * The machine geometry is:
  *
- *     128 cores * 32 registers * 8 bytes = 32,768 bytes
+ *     128 lanes * 32 registers * 8 bytes = 32,768 bytes
  *
  * M is still kept in static/global storage.  There is no allocator in
  * this project, and the machine state is never copied per step.
@@ -106,38 +113,116 @@ uint64_t distance_hamming(const uint64_t a[LIT_N], const uint64_t b[LIT_N],
 
 /* ----- machine state -------------------------------------------------- */
 
-/* One M is the whole machine: the 128-core register file, the graph
- * state held in that same file, one PC and flags per core, and one
- * shared address space.
+/* Split-cycle state for one machine.  It lives inside M, so two M
+ * instances may have cycles open at the same time; it is not a second
+ * machine and not a graph store. */
+typedef struct {
+    uint64_t old_v[LIT_N];
+    uint64_t next_v[LIT_N];
+    uint32_t old_w[LIT_N];
+    uint8_t  active;
+    uint8_t  issued;
+} LitCycle;
+
+/* One M is one vCPU: a robot group of LIT_N compute clusters (lanes).
+ * The lanes share one program counter and one instruction stream.
  *
- *   x[c][r]    core c register r (r == 31 reads as XZR); r = 0..3
- *              carries the graph map above
- *   sp[c]      core c stack pointer (the SP view of register 31)
- *   pc[c]      A64 program counter, a byte address (4-byte aligned)
- *   nzcv[c]    N=8, Z=4, C=2, V=1
- *   halted[c]  core has stopped
+ *   x[l][r]    lane l register r (r == 31 reads as XZR); r = 0..3
+ *              carries slot l of the graph map above
+ *   sp[l]      lane l stack pointer (the SP view of register 31)
+ *   nzcv[l]    N=8, Z=4, C=2, V=1
+ *   daif[l]    D=8, A=4, I=2, F=1 (masked when set)
+ *   spsr[l]    SPSR_EL1 saved PSTATE for lane l
+ *   lane_id[l] TPIDRRO_EL0, the lane's 0..127 compute-cluster identity
+ *   pc         one shared 64-bit byte address (4-byte aligned)
+ *   halted     the group has stopped; no lane issues an instruction
  *   prog[]     16 KiB instruction window, also the whole code store when
  *              no RAM is attached
- *   done       every core is halted
+ *   done       the group has halted and no cycle remains
  *   distance   weighted Hamming between the old and new V of the last
  *              machine cycle
+ *   vbar/elr/esr/far   scalar exception state (both ELs, sync/IRQ/FIQ)
+ *   id         vCPU identity returned by MPIDR_EL1
+ *   cycle      per-machine split-cycle snapshot
  *
- * When mem is attached, pc[] is an address in the attached RAM and the
- * instruction window is refilled from it 16 KiB at a time.  Without RAM,
- * pc[] is a byte offset into prog[] and the machine behaves exactly as
- * before.  Every instruction is an official ARMv8-A A64 word.  The
- * implemented subset is listed in docs/en/isa.md; a word outside that
- * subset traps as undefined (or halts the core when no vector table is
- * installed) instead of being given a private meaning. */
+ * When mem is attached, pc is a 64-bit address in the attached RAM and
+ * the instruction window is refilled from it 16 KiB at a time.  Without
+ * RAM, pc is a 64-bit byte offset into prog[] and the machine behaves
+ * exactly as before.  Every instruction is an official ARMv8-A A64 word.
+ * The implemented subset is listed in docs/en/isa.md; a word outside
+ * that subset traps as undefined (or halts the group when no vector
+ * table is installed) instead of being given a private meaning. */
+/* Async-interrupt state.  IRQ/FIQ are level-sensitive vCPU inputs; the
+ * board (GIC, timer, ...) sets or clears them.  WFI and WFE use separate
+ * wait bits so SEV wakes WFE without pretending to be an interrupt;
+ * M_EVENT is the posted SEV event. */
+/* Shared GICv3 SPI state, one distributor for the whole SoC.  PPIs and
+ * SGIs stay in each M's bank; SPIs (32..63) live here. */
+typedef struct {
+    uint64_t enabled;
+    uint64_t pending;
+    uint64_t active;
+    uint64_t group;
+    uint32_t ctlr;
+    uint8_t priority[64];
+} LitGicv3Spi;
+
+#define M_IRQ_PENDING 0x01u
+#define M_FIQ_PENDING 0x02u
+#define M_WFI_WAIT    0x04u
+#define M_EVENT       0x08u   /* SEV posted an event; WFE consumes it */
+#define M_WFE_WAIT    0x10u
+
 typedef struct {
     uint64_t x[LIT_N][LIT_REGS];
-    uint64_t sp[LIT_N];
-    uint32_t pc[LIT_N];
+    uint64_t v[LIT_N][32][2];    /* 128-bit FP/SIMD registers */
+    uint32_t fpcr[LIT_N];
+    uint32_t fpsr[LIT_N];
+    uint64_t sp[LIT_N];         /* SP_EL1 (and the native boot SP) */
+    uint64_t sp_el0[LIT_N];     /* user-mode stack pointer */
     uint8_t  nzcv[LIT_N];
-    uint8_t  halted[LIT_N];
+    uint8_t  daif[LIT_N];
+    uint32_t spsr[LIT_N];
+    uint64_t lane_id[LIT_N];    /* TPIDRRO_EL0: 0..127, per compute cluster */
+    uint64_t excl_addr[LIT_N];  /* LDXR/STXR exclusive monitor */
+    uint8_t  excl_valid[LIT_N];
+
+    /* Linux compatibility mode.  A Linux kernel needs x0..x3 as ordinary
+     * argument/return registers, so in this mode the graph slots live in
+     * these shadow arrays and the A64 register file is untouched by the
+     * graph commit.  Native LIT guests keep the architectural x0..x3
+     * mapping.  The mode is selected by the board at boot, never by a
+     * guest instruction. */
+    uint8_t  linux_mode;
+    uint8_t  graph_pad[7];
+    uint64_t g_v[LIT_N];
+    uint64_t g_src[LIT_N];
+    uint64_t g_gain[LIT_N];
+    uint64_t g_weight[LIT_N];
+
+    uint64_t pc;
+    uint8_t  halted;
+    uint8_t  done;
+    uint8_t  icache_valid;
+    uint8_t  irq_state;     /* pending lines and WFI/WFE wait bits */
+    uint32_t id;
+
+    /* Architected generic timer (ARMv8-A EL1 view).  The physical
+     * counter is the vCPU's own monotonic count; the virtual counter is
+     * that count minus cntvoff.  ctl bit 0 is ENABLE, bit 1 is IMASK,
+     * and read-only bit 2 is ISTATUS.  timer_irq is the level the timer
+     * contributes to this vCPU's IRQ line. */
+    uint64_t timer_count;
+    uint64_t cntp_cval;
+    uint64_t cntv_cval;
+    uint64_t cntvoff;
+    uint32_t cntp_ctl;
+    uint32_t cntv_ctl;
+    uint8_t  timer_irq;
+    uint8_t  timer_pad[7];
+
     uint32_t prog[LIT_PROG_MAX];
     int      prog_len;
-    int      done;
     uint64_t distance;
 
     /* von Neumann memory: RAM at [0, mem_size), devices above it. */
@@ -146,61 +231,123 @@ typedef struct {
     lit_bus_read_fn  bus_read;
     lit_bus_write_fn bus_write;
     void *bus_ctx;
-    uint32_t icache_base;
-    uint8_t  icache_valid;
+    uint64_t icache_base;
 
-    /* EL1 synchronous exception state, per core. */
-    uint64_t vbar[LIT_N];
-    uint64_t elr[LIT_N];
-    uint64_t esr[LIT_N];
-    uint64_t far[LIT_N];
-    uint32_t spsr[LIT_N];
-    uint8_t  daif[LIT_N];   /* D=8, A=4, I=2, F=1 (masked when set) */
+    /* Exception state.  VBAR/ELR/ESR/FAR are vCPU scalars; SPSR_EL1 and
+     * DAIF are per-lane PSTATE.  From EL0 the vectors are +0x400/+0x480/
+     * +0x500; from EL1 they are +0x200/+0x280/+0x300. */
+    uint64_t vbar;
+    uint64_t elr;
+    uint64_t esr;
+    uint64_t far;
+
+    /* EL0/EL1 and stage-1 MMU state.  `el` is 0 or 1; `spsel` selects
+     * SP_EL0 when clear and SP_EL1 when set at EL1.  The translation
+     * registers are scalar vCPU state, as they are on one PE. */
+    uint8_t  el;
+    uint8_t  spsel;
+    uint8_t  el_pad[6];
+    uint64_t sctlr;
+    uint64_t tcr;
+    uint64_t ttbr0;
+    uint64_t ttbr1;
+    uint64_t mair;
+    uint64_t contextidr;
+    uint64_t cpacr;
+    uint64_t tpidr_el0;
+    uint64_t tpidr_el1;
+
+    /* GICv3 per-vCPU bank and ICC CPU-interface state.  The distributor
+     * and redistributor MMIO in lit_soc.c operate on these fields. */
+    uint64_t gicv3_enabled;
+    uint64_t gicv3_pending;
+    uint64_t gicv3_active;
+    uint64_t gicv3_group;
+    uint8_t  gicv3_priority[64];
+    uint32_t icc_sre;
+    uint32_t icc_ctlr;
+    uint32_t icc_pmr;
+    uint32_t icc_bpr1;
+    uint32_t icc_igrpen1;
+    uint8_t  gicv3_dist_on;
+    uint8_t  gicv3_irq;
+    uint8_t  gicv3_pad[6];
+    uint64_t icc_iar_cache;             /* one group IAR read per issue */
+    uint8_t  icc_iar_valid;
+    uint8_t  icc_iar_pad[7];
+    void *gicv3_sgi_ctx;
+    void (*gicv3_sgi)(void *ctx, uint32_t sgi, uint64_t targets,
+                      int all_other);
+    LitGicv3Spi *gicv3_spi;
+
+    /* Board-provided PSCI conduit.  SMC/HVC call it only in Linux mode;
+     * the callback returns nonzero to place the result in x0. */
+    void *psci_ctx;
+    int (*psci)(void *ctx, uint32_t fn, uint64_t a1, uint64_t a2,
+                uint64_t a3, uint64_t *ret);
+
+    LitCycle cycle;
 } M;
 
-/* Zero the whole machine, including the register file and program. */
+/* Zero the whole machine, including every lane and the program. */
 void m_clear(M *m);
 
-/* Install a program and reset every core to pc = 0, running.  Values
- * already in registers are preserved; call m_clear() first for a cold
+/* Install a program and reset the group to pc = 0, running.  Values
+ * already in the lanes are preserved; call m_clear() first for a cold
  * start.  Returns the instruction count, or -1 on bad arguments. */
 int m_load_program(M *m, const uint32_t *code, int n);
 
-/* Reset PCs, halt flags, and done; keep registers and program. */
+/* Reset the shared PC, the group halt flag, done, and any open cycle;
+ * keep lane registers and the program. */
 void m_reset(M *m);
 
 /* Host-side test shim: load the one-instruction program `insn` and reset
- * every core to pc = 0.  Broadcast itself is automatic machine behavior
- * (the shared program issues to every live hart each cycle), not an
- * instruction a guest writes; this helper only makes a tiny test program. */
+ * the group to pc = 0.  Broadcast itself is automatic machine behavior
+ * (the shared program issues to every lane each cycle), not an
+ * instruction a guest writes; this helper only makes a tiny test
+ * program. */
 void m_broadcast(M *m, uint32_t insn);
 
-/* Register and PC access for the host.  Register 31 reads as 0 and
- * discards writes. */
-void m_set_reg(M *m, int core, int reg, uint64_t value);
-uint64_t m_get_reg(const M *m, int core, int reg);
-void m_set_sp(M *m, int core, uint64_t value);
-uint64_t m_get_sp(const M *m, int core);
-void m_set_pc(M *m, int core, uint32_t pc);
-uint32_t m_get_pc(const M *m, int core);
+/* Lane register, SP, and shared-PC access for the host.  Register 31
+ * reads as 0 and discards writes.  The PC belongs to the group, not to
+ * one lane. */
+void m_set_reg(M *m, int lane, int reg, uint64_t value);
+uint64_t m_get_reg(const M *m, int lane, int reg);
+void m_set_sp(M *m, int lane, uint64_t value);
+uint64_t m_get_sp(const M *m, int lane);
+void m_set_pc(M *m, uint64_t pc);
+uint64_t m_get_pc(const M *m);
 
-/* Per-hart lifecycle for a host that owns each vCPU.  m_core_reset is a
- * full CPU reset of one hart: x0..x30, SP, NZCV, PC, halt, and EL1 state
- * are cleared, and the hart starts at `entry`.  Because x0..x3 are the
- * graph quartet, resetting one hart also clears that slot; the board
- * must reinstall its graph rule and V if it wants the slot to survive.
- * m_core_start wakes a hart at `entry` without touching its registers.
- * m_core_stop halts it; done rises when the last running hart stops.
- * None of these may be called while a split cycle is open. */
-void m_core_reset(M *m, int core, uint32_t entry);
-void m_core_start(M *m, int core, uint32_t entry);
-void m_core_stop(M *m, int core);
-int m_core_running(const M *m, int core);
-int m_running_count(const M *m);
+/* vCPU robot-group lifecycle.  m_vcpu_reset is a full vCPU reset: every
+ * lane's x0..x30, SP, NZCV, DAIF, SPSR, and the scalar EL1 state are
+ * cleared, and the group starts at `entry`.  Because x0..x3 are graph
+ * slots, resetting the vCPU clears every slot; the board must reinstall
+ * its graph rule if it wants the slots to survive.  m_vcpu_start wakes
+ * the group at `entry` without touching lane registers.  m_vcpu_stop
+ * halts the group and raises done.  None of these may be called while a
+ * split cycle is open. */
+void m_vcpu_reset(M *m, uint64_t entry);
+void m_vcpu_start(M *m, uint64_t entry);
+void m_vcpu_stop(M *m);
+int m_vcpu_running(const M *m);
 
-/* Initialize the graph half of the register file.  Every slot gets an
- * identity source, gain 0, and Hamming weight 1.  This writes x0..x3
- * only; x4..x30 are left alone. */
+/* vCPU identity.  MPIDR_EL1 returns 0x40000000 | id in every lane; the
+ * default id is 0. */
+void m_set_vcpu_id(M *m, uint32_t id);
+uint32_t m_get_vcpu_id(const M *m);
+
+/* Select the register ABI for this vCPU.  Native mode keeps x0..x3 as
+ * the graph (V, src, gain, weight).  Linux mode moves the graph to the
+ * shadow arrays, leaving x0..x3 free for the AArch64 calling convention;
+ * the graph still advances every cycle and m_graph_* still addresses it.
+ * The board chooses this at boot; a guest cannot switch it. */
+void m_set_linux_mode(M *m, int on);
+int m_linux_mode(const M *m);
+
+/* Initialize the graph half of every lane's slot.  Every slot gets an
+ * identity source, gain 0, and Hamming weight 1.  Native mode writes
+ * x0..x3 only; Linux mode writes the shadow graph and leaves x0..x30
+ * alone. */
 void m_graph_init(M *m);
 
 /* Set slot i's in-edge: it will read src and multiply by gain on the
@@ -215,46 +362,40 @@ uint64_t m_graph_distance(const M *m);
  *   1. snapshot V and the Hamming weights;
  *   2. compute V_next[i] = old V[src[i]] * gain[i], read from the
  *      current F registers;
- *   3. issue one A64 instruction on every live core;
- *   4. commit V_next to x0 (the graph owns x0) and the A64 writes to
- *      the other registers, then measure d(old V, new V).
+ *   3. issue one A64 instruction on the whole group; the lanes share
+ *      one PC and one fetch;
+ *   4. commit V_next to x0 in every lane (the graph commit is global
+ *      over all 128 slots) and measure d over all 128 slots.
  *
  * F is read before the A64 issue, so a src/gain written by this cycle's
- * A64 instruction reconnects the graph on the next cycle.  Cores may
- * diverge because each has its own PC.  done rises when all cores halt;
- * the graph transition of that same cycle is still committed. */
+ * A64 instruction reconnects the graph on the next cycle.  A group that
+ * halts during this cycle still commits this cycle's transition.  The
+ * run condition is the group halt flag: the machine advances while the
+ * group is live; done means it is not. */
 void m_step(M *m);
 
-/* The same machine cycle, split so a VMM can execute harts on separate
- * vCPUs:
+/* The same machine cycle, split so a VMM can drive the vCPU in two
+ * phases:
  *
  *     if (m_cycle_begin(m)) {
- *         for each hart: m_cycle_step(m, hart);   // any order
+ *         m_cycle_step(m);       // optional: commit issues if skipped
  *         m_cycle_commit(m);
  *     }
  *
- * m_cycle_begin snapshots V and the weights and computes V_next,
- * m_cycle_step executes one instruction for one hart (a halted hart
- * still counts as arrived), and m_cycle_commit installs V_next into x0
- * for every slot, measures distance, and raises done.  The graph result
- * of the cycle — V and distance — is identical to m_step regardless of
- * the order in which harts are stepped: V_next comes from the
- * start-of-cycle snapshot and is installed once, at commit.  A64 side
- * effects (registers, PC, memory, MMIO) land when a hart is stepped, so
- * harts that exchange data through shared RAM must synchronize their own
- * accesses.  A hart must be stepped at most once per cycle; a repeated
- * call is ignored.  m_cycle_commit does not require every hart, but a
- * correct VMM steps all of them.
+ * m_cycle_begin snapshots V and the weights, computes all 128 V_next
+ * values, and opens the cycle.  m_cycle_step issues the one group
+ * instruction; a repeated call in the same cycle is ignored.
+ * m_cycle_commit issues the instruction if it has not been issued,
+ * installs V_next in every lane, measures distance over all 128, closes
+ * the cycle, and raises done when the group is halted.
  *
- * Only one cycle may be open process-wide, because the V snapshot is
- * static.  These calls are not thread-safe by themselves: a host that
- * uses several threads must serialize begin/step/commit on one machine
- * lock (or use a single-threaded execution barrier).  The instruction
- * window is shared too, so per-hart execution must not run concurrently
- * without that lock.  This is the contract a QEMU vCPU accelerator uses;
- * see docs/en/qemu.md. */
+ * The snapshot lives in M itself (m->cycle), so two M instances may have
+ * cycles open simultaneously; this removes the old process-wide blocker.
+ * The calls for one M are still not thread-safe: the register file and
+ * 16 KiB instruction window are shared by its lanes, so a host that uses
+ * several threads must serialize them on one machine lock. */
 int m_cycle_begin(M *m);
-void m_cycle_step(M *m, int core);
+void m_cycle_step(M *m);
 uint64_t m_cycle_commit(M *m);
 
 /* Run at most max_steps steps, stopping early when done. */
@@ -264,12 +405,14 @@ int m_done(const M *m);
 
 /* ----- memory, fetch, and exceptions ---------------------------------- */
 
-/* Attach a flat little-endian RAM of `size` bytes.  The buffer belongs to
- * the host and must outlive the machine; the library never allocates.
- * Addresses below size are RAM; addresses at or above it go to the
- * optional bus callbacks (MMIO), which return 1 on success and 0 to
- * fault.  Instruction fetch reads RAM only.  Passing ram == NULL or
- * size == 0 detaches and returns to the legacy prog[] machine.
+/* Attach a flat little-endian RAM of `size` bytes.  `size` and the vCPU
+ * PC are 64-bit, so a host that can back it may attach RAM larger than
+ * 4 GiB (the library itself never allocates).  The buffer
+ * belongs to the host and must outlive the machine.  Addresses below
+ * size are RAM; addresses at or above it go to the optional bus
+ * callbacks (MMIO), which return 1 on success and 0 to fault.
+ * Instruction fetch reads RAM only.  Passing ram == NULL or size == 0
+ * detaches and returns to the legacy prog[] machine.
  *
  * Attaching does not touch registers; it invalidates the instruction
  * window.  Returns 1 on success, 0 on bad arguments. */
@@ -286,22 +429,71 @@ void m_detach_memory(M *m);
 int m_mem_read(M *m, uint64_t addr, int size, uint64_t *out);
 int m_mem_write(M *m, uint64_t addr, int size, uint64_t value);
 
-/* Exception state, per core.  VBAR_EL1 is the vector base; a zero or
- * misaligned base means "no handler", and a fault then halts the core
+/* Exception state.  VBAR_EL1, ELR_EL1, ESR_EL1, and FAR_EL1 are scalar
+ * vCPU state; SPSR_EL1 is saved per lane.  A zero or misaligned vector
+ * base means "no handler", and a fault then halts the whole group
  * exactly like the legacy machine. */
-void m_set_vbar(M *m, int core, uint64_t vbar);
-uint64_t m_get_esr(const M *m, int core);
-uint64_t m_get_elr(const M *m, int core);
-uint64_t m_get_far(const M *m, int core);
-uint32_t m_get_spsr(const M *m, int core);
+void m_set_vbar(M *m, uint64_t vbar);
+uint64_t m_get_esr(const M *m);
+uint64_t m_get_elr(const M *m);
+uint64_t m_get_far(const M *m);
+uint32_t m_get_spsr(const M *m, int lane);
+
+/* Async interrupt inputs.  level != 0 asserts the line, 0 deasserts it.
+ * An IRQ uses the current-EL vector: VBAR_EL1 + 0x280 at EL1 or +0x480
+ * at EL0; FIQ uses +0x300 or +0x500.  The group takes the exception at an instruction
+ * boundary only when every lane has the matching DAIF bit clear; a mixed
+ * mask defers the interrupt until the lanes agree.  A usable vector table
+ * is required, otherwise the group halts without recording ELR/ESR/FAR.
+ * Pending state is level-sensitive and is not cleared by ERET. */
+void m_set_irq(M *m, int level);
+void m_set_fiq(M *m, int level);
+int m_irq_pending(const M *m);
+int m_fiq_pending(const M *m);
+int m_wfx_waiting(const M *m);
+
+/* Post a WFE event (the host-side equivalent of SEV).  WFE consumes it
+ * before parking; a parked WFE wakes on the next event or on IRQ/FIQ. */
+void m_set_event(M *m);
+int m_event_pending(const M *m);
+
+/* Install the PSCI SMC/HVC conduit.  The callback receives the function
+ * ID from x0 and arguments from x1..x3; on success it writes the result
+ * that is returned in x0.  The board sets this for Linux-mode vCPUs. */
+void m_set_psci(M *m, void *ctx,
+                int (*fn)(void *ctx, uint32_t fn, uint64_t a1,
+                          uint64_t a2, uint64_t a3, uint64_t *ret));
+
+/* GICv3 distributor/redistributor hooks.  The board writes the
+ * per-vCPU pending lines and enables the distributor; the CPU model
+ * applies ICC PMR/IGRPEN1/GICD_CTLR semantics and drives the IRQ line.
+ * SGI1R is forwarded to the board callback so IPIs can cross vCPUs. */
+void m_gicv3_set_dist(M *m, int on);
+void m_gicv3_set_line(M *m, int irq, int level);
+void m_gicv3_refresh(M *m);
+void m_gicv3_set_sgi_cb(M *m, void *ctx,
+                        void (*fn)(void *ctx, uint32_t sgi,
+                                   uint64_t targets, int all_other));
+
+/* Advance the architected generic timer's physical counter and refresh
+ * both timer control blocks.  The board calls this once per machine
+ * cycle with its current tick count.  The timer contributes a level IRQ
+ * to this vCPU; a guest clears it by disabling the timer or moving CVAL
+ * beyond the counter. */
+#define LIT_CNTFRQ_HZ 1000000ull
+void m_timer_tick(M *m, uint64_t count);
+int m_timer_level(const M *m);
+uint64_t m_timer_count(const M *m);
 
 /* ----- AArch64 subset encoders ---------------------------------------
  *
  * sf = 1 selects the 64-bit X view, sf = 0 the 32-bit W view.  rd/rn/rm
  * are 0..31.  In add/subtract-immediate and load/store forms, 31 is SP;
- * in the other implemented forms it is XZR.  Load/store instructions and
- * synchronous EL1 exceptions are implemented; FP/SIMD, the MMU, and
- * interrupts are not.
+ * in the other implemented forms it is XZR.  Load/store instructions,
+ * LSE atomics, CAS, LDXR/STXR, the architected generic timer, EL0/EL1,
+ * the 4 KiB stage-1 MMU, synchronous exceptions, async IRQ/FIQ, and an
+ * FP/SIMD/BF16 compatibility subset are implemented.  GICv3 lives in the
+ * SoC layer and the ICC system registers; full AdvSIMD is not claimed.
  *
  * The encodings below are the real AArch64 encodings for these forms.
  */
@@ -424,6 +616,8 @@ uint32_t lit_a64_csneg(int sf, int rd, int rn, int rm, int cond);
  * are the official (op0, op1, CRn, CRm, op2) tuples; MPIDR_EL1 and
  * CurrentEL are read-only, the rest are readable and writable. */
 uint32_t lit_a64_svc(uint16_t imm16);
+uint32_t lit_a64_hvc(uint16_t imm16);
+uint32_t lit_a64_smc(uint16_t imm16);
 uint32_t lit_a64_eret(void);
 
 enum {
@@ -434,17 +628,82 @@ enum {
     LIT_SR_ESR_EL1,
     LIT_SR_ELR_EL1,
     LIT_SR_SPSR_EL1,
-    LIT_SR_FAR_EL1
+    LIT_SR_FAR_EL1,
+    LIT_SR_TPIDRRO_EL0,
+    LIT_SR_CNTFRQ_EL0,
+    LIT_SR_CNTPCT_EL0,
+    LIT_SR_CNTVCT_EL0,
+    LIT_SR_CNTP_TVAL_EL0,
+    LIT_SR_CNTP_CTL_EL0,
+    LIT_SR_CNTP_CVAL_EL0,
+    LIT_SR_CNTV_TVAL_EL0,
+    LIT_SR_CNTV_CTL_EL0,
+    LIT_SR_CNTV_CVAL_EL0,
+    LIT_SR_CNTVOFF_EL2,
+    LIT_SR_CNTKCTL_EL1,
+    LIT_SR_SP_EL0,
+    LIT_SR_SPSEL,
+    LIT_SR_SCTLR_EL1,
+    LIT_SR_TCR_EL1,
+    LIT_SR_TTBR0_EL1,
+    LIT_SR_TTBR1_EL1,
+    LIT_SR_MAIR_EL1,
+    LIT_SR_CONTEXTIDR_EL1,
+    LIT_SR_CPACR_EL1,
+    LIT_SR_TPIDR_EL0,
+    LIT_SR_TPIDR_EL1,
+    LIT_SR_MIDR_EL1,
+    LIT_SR_CTR_EL0,
+    LIT_SR_DCZID_EL0,
+    LIT_SR_CLIDR_EL1,
+    LIT_SR_CCSIDR_EL1,
+    LIT_SR_CSSELR_EL1,
+    LIT_SR_ID_AA64MMFR0_EL1,
+    LIT_SR_ID_AA64PFR0_EL1,
+    LIT_SR_ID_AA64ISAR1_EL1,
+    LIT_SR_ICC_SRE_EL1,
+    LIT_SR_ICC_CTLR_EL1,
+    LIT_SR_ICC_PMR_EL1,
+    LIT_SR_ICC_BPR1_EL1,
+    LIT_SR_ICC_IGRPEN1_EL1,
+    LIT_SR_ICC_IAR1_EL1,
+    LIT_SR_ICC_EOIR1_EL1,
+    LIT_SR_ICC_DIR_EL1,
+    LIT_SR_ICC_RPR_EL1,
+    LIT_SR_ICC_HPPIR1_EL1,
+    LIT_SR_ICC_AP0R0_EL1,
+    LIT_SR_ICC_AP0R1_EL1,
+    LIT_SR_ICC_AP1R0_EL1,
+    LIT_SR_ICC_AP1R1_EL1,
+    LIT_SR_ICC_SGI1R_EL1,
+    LIT_SR_ICC_ASGI1R_EL1,
+    LIT_SR_ICC_SGI0R_EL1
 };
 
 uint32_t lit_a64_mrs(int rt, int sysreg);
 uint32_t lit_a64_msr(int rt, int sysreg);
 
+/* Atomics beyond the LSE arithmetic family: compare-and-swap and the
+ * load/store-exclusive pair.  size is 0..3 for 8/16/32/64 bits.  The
+ * acquire/release variants encode the official LDAXR/STLXR words; the
+ * model has no weak memory model, so they behave like LDXR/STXR. */
+uint32_t lit_a64_cas(int size, int rs, int rt, int rn);
+uint32_t lit_a64_ldxr(int size, int rt, int rn);
+uint32_t lit_a64_ldaxr(int size, int rt, int rn);
+uint32_t lit_a64_stxr(int size, int rs, int rt, int rn);
+uint32_t lit_a64_stlxr(int size, int rs, int rt, int rn);
+
 /* System and control.  lit_a64_mrs_coreid encodes MRS Xd, MPIDR_EL1.
- * MPIDR_EL1 is the official AArch64 core-identity register: this machine
- * returns 0x40000000 | core_number, with the number in Aff2:Aff1:Aff0.
- * HLT stops the core. */
+ * MPIDR_EL1 is the official AArch64 vCPU-identity register: every lane
+ * of one M returns 0x40000000 | vcpu_id, with the id in Aff2:Aff1:Aff0.
+ * HLT stops the whole robot group. */
 uint32_t lit_a64_nop(void);
+uint32_t lit_a64_msr_daifset(uint8_t imm);
+uint32_t lit_a64_msr_daifclr(uint8_t imm);
+uint32_t lit_a64_msr_spsel(int el1);
+uint32_t lit_a64_wfi(void);
+uint32_t lit_a64_wfe(void);
+uint32_t lit_a64_sev(void);
 uint32_t lit_a64_hlt(uint16_t imm16);
 uint32_t lit_a64_mrs_coreid(int rd);
 

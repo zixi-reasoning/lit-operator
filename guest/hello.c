@@ -12,7 +12,7 @@
 static volatile uint32_t flag;
 
 /* Referenced by guest/graph.S. */
-volatile uint64_t lit_graph_v;
+volatile uint64_t lit_graph_v[LIT_N];
 volatile uint64_t lit_graph_src;
 volatile uint64_t lit_graph_gain;
 
@@ -33,7 +33,7 @@ void main(void) {
 
     /* The boot seed is V[0] = 1 and the identity map keeps it there. */
     lit_graph_read();
-    if (lit_graph_v != 1)
+    if (lit_graph_v[0] != 1)
         lit_exit(0xBAD1u);
 
     /* Reconnect slot 0 to read slot 1 instead.  Slot 1 is 0, so V[0]
@@ -47,7 +47,7 @@ void main(void) {
     lit_nop();
     lit_nop();
     lit_graph_read();
-    if (lit_graph_v != 0)
+    if (lit_graph_v[0] != 0)
         lit_exit(0xBAD2u);
 
     lit_puts("graph: v 1 -> 0\n");

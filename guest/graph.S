@@ -4,8 +4,8 @@
  * Compiled C cannot use them, so the two operations a normal program
  * needs are exposed as void(void) functions:
  *
- *   void lit_graph_read(void)     publish x0 (V of this hart's slot 0)
- *                                into the C global lit_graph_v
+ *   void lit_graph_read(void)     publish every lane's x0 into
+ *                                lit_graph_v[lane]; slot 0 is element 0
  *   void lit_graph_connect(void)  write x1/x2 from the C globals
  *                                lit_graph_src / lit_graph_gain
  *
@@ -16,9 +16,10 @@
     .global lit_graph_read
     .type lit_graph_read, %function
 lit_graph_read:
-    adrp    x4, lit_graph_v
-    add     x4, x4, :lo12:lit_graph_v
-    str     x0, [x4]
+    mrs     x4, tpidrro_el0
+    adrp    x5, lit_graph_v
+    add     x5, x5, :lo12:lit_graph_v
+    str     x0, [x5, x4, lsl #3]
     ret
     .size lit_graph_read, .-lit_graph_read
 
@@ -38,17 +39,16 @@ lit_graph_connect:
 
 /* void lit_graph_ring_self(void)
  *
- * Automatic-broadcast topology demo: every hart runs this same routine
- * and rewrites only its own slot.  The new edge reads the next slot, so
- * the one-hot V rotates around all 128 slots one cycle at a time.
- * There is no broadcast instruction; each hart's ordinary A64 write to
- * x1 reaches the graph because x1 is this hart's slot data. */
+ * One vCPU's 128 lanes run this same routine.  Lane l reads its own
+ * TPIDRRO_EL0 identity and rewrites its own slot to read (l+1)%128, so
+ * the one-hot V rotates around the 128 slots one cycle at a time.
+ * There is no broadcast instruction; the shared issue and the ordinary
+ * A64 write to x1 are the broadcast. */
     .text
     .global lit_graph_ring_self
     .type lit_graph_ring_self, %function
 lit_graph_ring_self:
-    mrs     x4, mpidr_el1
-    and     x4, x4, #0xff
+    mrs     x4, tpidrro_el0
     add     x4, x4, #1
     and     x4, x4, #0x7f
     mov     x1, x4

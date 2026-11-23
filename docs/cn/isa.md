@@ -2,35 +2,44 @@
 
 [English](../en/isa.md)
 
-这份文档讲整机：128 个 A64 核，以及放在同一组寄存器文件里的 LIT 图；
-整机跑在冯诺依曼内存总线上，带 EL1 同步异常。它不定义私有指令格式，也不给
-任何 A64 字另编含义。每条执行的字都是真实的 ARMv8-A A64 指令；不在子集里
-的字让核停机。
+这份文档讲一个 vCPU：128 个 A64 计算簇（lane）组成的机器人小组，以及
+放在同一组寄存器文件里的 LIT 图；它跑在冯诺依曼内存总线上，带 EL1 同步
+异常。它不定义私有指令格式，也不给任何 A64 字另编含义。每条执行的字都是
+真实的 ARMv8-A A64 指令；不在子集里的字让小组停机。
 
 ## 1. 机器结构
 
-- 128 个核并行执行。
-- 每个核有 31 个通用寄存器 `x0..x30`，一个栈指针 SP，NZCV 标志，
-  一个程序计数器 PC，一个停机位，以及 EL1 异常状态。
+- 128 个 lane 在一个共享 PC 下同时执行同一条指令。
+- 每个 lane 有 31 个通用寄存器 `x0..x30`，一个栈指针 SP，NZCV 标志，
+  DAIF 和 SPSR_EL1。小组有一个程序计数器 PC 和一个停机位；EL1 的
+  `VBAR/ELR/ESR/FAR` 是 vCPU 标量状态。
 - 寄存器编号 31 不是一个独立寄存器：在 add/subtract-immediate 和
   load/store 基址形式里它是 SP，在其他形式里它是 XZR（读 0，写丢弃）。
-- 所有核共用同一个地址空间。挂上 RAM 后，PC 是真实的 RAM 地址，指令从
-  RAM 取；`prog[4096]` 只是 16 KiB 的取指窗口。不挂 RAM 时，旧模式把 PC
+- 所有 lane 共用同一个 64 位地址空间。挂上 RAM 后，PC 是真实的 RAM 地址，
+  指令从 RAM 取；`prog[4096]` 只是 16 KiB 的取指窗口。不挂 RAM 时，旧模式把 PC
   当作 `prog[]` 的偏移。
-- 每条指令占一个时钟；活着的核各自从自己的 PC 取指。核可以分叉。
-- load/store 和取指访问同一份内存。没有单独的代码内存，也没有 FP/SIMD、
-  原子指令/LSE 或中断模型。
+- 一条组指令占一个时钟：PC 只取一次，然后发给全部 lane。没有每 lane PC、
+  提前停机或等待。
+- load/store 和取指访问同一份内存。没有单独的代码内存。FP/SIMD 是兼容性
+  子集（标量 S/D、Q/D/S 访问、向量整数运算和 BF16），不是完整 AdvSIMD；
+  EL0/EL1、4 KiB MMU、GICv2/GICv3、LSE、CAS/LL-SC、IRQ/FIQ、WFI/WFE 和
+  架构通用定时器已经实现。
 
 寄存器堆大小：
 
 ```text
-128 cores * 32 * 8 bytes = 32,768 bytes
-SP:      128 * 8          = 1,024 bytes
-PC:      128 * 4          =   512 bytes
+128 lanes * 32 * 8 bytes  =  32,768 bytes  （通用寄存器）
+128 lanes * 32 * 16 bytes =  65,536 bytes  （SIMD&FP 寄存器）
+SP:      128 * 8          =   1,024 bytes
+NZCV/DAIF: 128 + 128      =     256 bytes
+SPSR:    128 * 4          =     512 bytes
+PC:      1 * 8            =       8 bytes
 ```
 
-整个 `M` 是 55,744 字节，放在 static/global。SoC 包装另外加 1 MiB RAM 和
-设备（`LitSoc` 是 1,170,664 字节）。
+整个 `M` 是 127,800 字节，放在 static/global。SoC 包装另外带一个 1 MiB
+原生 RAM 后备和若干设备（`LitSoc` 是 17,486,000 字节，约 16.7 MiB）。PC 和挂载 RAM 的
+大小都是 64 位；宿主可以在 MMIO 窗口 `0x2_0000_0000` 以下挂载最多 8 GiB
+板级 RAM；QEMU 机器映射 QEMU 自有的 8 GiB 固定 UMA。
 
 ## 2. 官方编码，不是子机
 
@@ -52,7 +61,7 @@ ret                 = 0xD65F03C0
 |---|---|
 | `NOP` | 不做任何事 |
 | hint 与 barrier | 按 NOP 解码 |
-| `HLT #imm16` | 当前核停机；立即数不使用 |
+| `HLT #imm16` | 整个机器人小组停机；立即数不使用 |
 | `MRS Xd, <sysreg>` | 读系统寄存器（见下表） |
 | `MSR <sysreg>, Xn` | 写可写系统寄存器 |
 | `SVC #imm16` | 同步异常，EC `0x15`，ISS = imm16 |
@@ -63,7 +72,8 @@ ret                 = 0xD65F03C0
 
 | 寄存器 | 访问 |
 |---|---|
-| `MPIDR_EL1` | 只读：`0x40000000 \| core_number` |
+| `MPIDR_EL1` | 只读：`0x40000000 \| vcpu_id`（每个 lane 相同） |
+| `TPIDRRO_EL0` | 只读：lane id `0..127`（每个 lane 不同） |
 | `CurrentEL` | 只读：`4`（EL1） |
 | `DAIF` | 读/写；bit 9:6 是 D、A、I、F |
 | `VBAR_EL1` | 读/写；向量基址 |
@@ -72,8 +82,10 @@ ret                 = 0xD65F03C0
 | `SPSR_EL1` | 读/写；保存的 PSTATE |
 | `FAR_EL1` | 读/写；故障地址 |
 
-`MPIDR_EL1` 是官方的核身份寄存器；bit 30 固定为 1。核号放在
-Aff2:Aff1:Aff0。在这台 128 核机器上是 `0 .. 127`。
+`MPIDR_EL1` 是官方的 vCPU 身份寄存器；bit 30 固定为 1。id 放在
+Aff2:Aff1:Aff0。它标识 vCPU（`M`），不是 lane：同一个 M 的全部 128 个
+lane 读到同一个值。每 lane 身份来自只读 `TPIDRRO_EL0`（`0..127`）或
+lane 寄存器，不来自 MPIDR。
 
 ### 3.2 立即数、位域、逻辑立即数
 
@@ -159,8 +171,10 @@ LDRSW Xt             32 位，符号扩展到 64 位
 ```
 
 `PRFM` 当作空操作执行，因为机器没有数据 cache；保留的预取编码仍然停机。
-LSE 原子编码没有实现，执行即停机。`opc=11` 的成对字、不是 load 的有符号
-成对、未定义的有符号 load 组合，以及未分配的 load/store 类，都会停机。
+LSE 原子 `LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP` 已实现
+8/16/32/64 位；`CAS` 和 `LDXR/STXR`（`LDAXR/STLXR`）也已实现。任一 lane
+  的 store 会使其他 lane 对同一地址的独占监视失效。`opc=11` 的成对字、不是 load 的
+有符号成对、未定义的有符号 load 组合，以及未分配的 load/store 类，都会停机。
 
 基址和结果寄存器规则：
 
@@ -174,6 +188,30 @@ LSE 原子编码没有实现，执行即停机。`opc=11` 的成对字、不是 
 - RAM 访问是小端；非对齐访问也按字节精确处理。
 - MMIO 要求对齐，且宽度是设备接受的；否则总线拒绝，访问变成翻译故障。
 - RAM 之外、又没有设备接受的地址是翻译故障。
+
+### 3.6 FP/SIMD 与 BF16 兼容子集
+
+每个 lane 有 32 个 128 位向量寄存器。已实现的是兼容性子集，不是完整
+AdvSIMD。
+
+| 形式 | 指令 |
+|---|---|
+| 访问 | `LDR/STR` Q/D/S，无符号缩放立即数 |
+| 标量浮点 | S 和 D 形式的 `FADD/FSUB/FMUL/FDIV` |
+| 搬移 | `FMOV Dd,Xn`、`FMOV Xd,Dn`、`FMOV Sd,Wn`、`FMOV Wd,Sn` |
+| 向量整数 | `ADD/SUB Vd.2D` 与 `.4S`、按位 `AND/ORR/EOR Vd.16B` |
+| BF16 | `BFCVT Hd,Sn`（合并写）、`BFCVTN/BFCVTN2 Vd.4H,Vn.4S`、`BFDOT Vd.2S/.4S`（向量和按元素）、`BFMLALB/BFMLALT Vd.4S`（向量和按元素）、`BFMMLA Vd.4S` |
+
+标量 S/D 运算使用宿主的 round-to-nearest-even。FPCR 舍入模式、异常标志
+以及表外的 SIMD 形式没有建模；保留的 FP/SIMD 字会像其他未分配字一样让
+小组停机。BF16 窄化使用 round-to-nearest-even，并保持非零 NaN payload。按元素的 `BFDOT` 从 Vm 广播一对 BF16，按元素的 `BFMLALB/BFMLALT` 广播一个 BF16 半字。
+`BFDOT` 和矩阵形式用普通 FP32 乘加累积。标量 `BFCVT` 把半字合并进向量
+寄存器的低 16 位；`BFCVTN` 写低 64 位并清高半，`BFCVTN2` 写高半并保留
+低半。
+
+`ID_AA64PFR0_EL1` 读出 `0x00110011`（EL0/EL1、FP、AdvSIMD），
+`ID_AA64ISAR1_EL1` 的 BF16 字段 `[47:44]` 读出 1（FEAT_BF16）。公开
+AdvSIMD 描述的是这个兼容性子集，不声称完整 AdvSIMD 指令空间。
 
 ## 4. NZCV
 
@@ -199,7 +237,8 @@ SP 是独立寄存器，不是 `x[31]`。宿主接口是 `m_set_sp`/`m_get_sp`�
 
 挂上 RAM（`m_attach_memory`）时：
 
-- PC 是字节地址；必须 4 字节对齐且小于 `mem_size`。
+- PC 是 64 位字节地址；必须 4 字节对齐且小于 `mem_size`。因此宿主提供的
+  RAM 可以超过 4 GiB。
 - CPU 通过 16 KiB 窗口取指。PC 不在
   `[icache_base, icache_base + 16384)` 时，就从 RAM 的
   `pc & ~0x3FFF` 重新填满窗口。这是缓存，不是单独的代码空间。
@@ -208,17 +247,38 @@ SP 是独立寄存器，不是 `x[31]`。宿主接口是 `m_set_sp`/`m_get_sp`�
   链接写保留，只有 PC 冻结。
 - 不挂 RAM 时，旧模式检查 `pc < prog_len*4` 并直接索引 `prog[]`。
 
-不认识的 A64 字默认让核停机；装了向量表后则产生未定义指令异常。PC 非对齐
-或取指越出 RAM，在向量存在时是取指中止。
+不认识的 A64 字默认让小组停机；装了向量表后则产生未定义指令异常。PC 非
+对齐或取指越出 RAM，在向量存在时是取指中止。`B.cond`/`CBZ`/`CBNZ` 的
+lane 谓词混合，或间接目标不一致，是控制分叉，产生 EC `0x00`、ISS 0、
+ELR = 分支字。
 
-## 7. EL1 同步异常
+## 7. EL0/EL1 异常
 
-- 只有同步；没有中断，也没有虚拟内存。
+- EL1 的同步异常跳到 `VBAR_EL1 + 0x200`，IRQ `+0x280`，FIQ `+0x300`；
+  EL0 的向量是 `+0x400`（同步）、`+0x480`（IRQ）、`+0x500`（FIQ）。
+  EL0/EL1 已实现；没有 EL2/EL3。
+- `SCTLR_EL1.M` 打开 4 KiB stage-1 翻译。`TTBR0_EL1`/`TTBR1_EL1` 选择
+  低/高 VA 范围，`TCR_EL1` 提供 T0SZ/T1SZ，`MAIR_EL1` 只保存不建模
+  cache 属性。翻译、AF、权限、UXN/PXN 和对齐故障通过 DFSR/IFSC 报告；
+  接受 4 KiB granule 和最多 48 位 VA。
+- Linux 模式下可通过 `SMC`/`HVC` 调用 PSCI：`PSCI_VERSION`、`CPU_ON`、
+  `AFFINITY_INFO`、`SYSTEM_OFF`、`SYSTEM_RESET`。
+- 异步 IRQ/FIQ 是电平敏感的 vCPU 输入。只有所有 lane 对应的 DAIF 位都
+  为 0 时，组才在指令边界接收；混合屏蔽会延迟。`WFI` 让组停等到有中断
+  待处理；`WFE` 还会被 `SEV` 投递的事件唤醒。
+- 架构通用定时器提供 `CNTFRQ_EL0`、`CNTPCT_EL0`、`CNTVCT_EL0` 和物理/
+  虚拟 `TVAL/CTL/CVAL`。它的电平是每个 vCPU 的 GIC PPI，再由 GIC 驱动
+  IRQ 线，因此 GIC 的使能、优先级和 PMR 语义都生效。定时器中断是电平
+  敏感的，进入异常不会清除它。
+- LSE 原子 `LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP`、
+  `CAS` 和 `LDXR/STXR`（`LDAXR/STLXR`）已实现 8/16/32/64 位。
+  `m_set_irq`/`m_set_fiq` 是宿主/板级输入。
 - 写 `VBAR_EL1` 安装向量表。必须 8 字节对齐，并且位于可执行内存。同 EL
   的同步异常跳到 `VBAR_EL1 + 0x200`。
-- 进入时保存 `ELR_EL1`、`ESR_EL1`、`FAR_EL1`、`SPSR_EL1`（保存的 PSTATE），
-  并把 `DAIF` 置全 1。
-- `ERET` 用 ELR/SPSR 恢复 PC、NZCV、DAIF，然后在 EL1 继续。
+- 进入时保存标量 `ELR_EL1`、`ESR_EL1`、`FAR_EL1` 和每个 lane 的
+  `SPSR_EL1`（保存的 PSTATE），并把每个 lane 的 `DAIF` 置全 1。
+- `ERET` 用 `ELR_EL1` 恢复共享 PC，用每个 lane 自己的 SPSR 恢复
+  NZCV/DAIF，然后在 EL1 继续。
 
 `ESR_EL1` 格式：
 
@@ -249,8 +309,10 @@ bit  5     M = 1  （EL1h：SP_EL1）
 bit  4     M = 0
 ```
 
-`VBAR_EL1 == 0`（或向量不可用）表示没装处理器；核直接停机，不进入异常，
-也不记录 ESR/ELR/FAR。这保持了旧契约：任何故障都只是停机。
+`VBAR_EL1 == 0`（或向量不可用）表示没装处理器；小组直接停机，不进入
+异常，也不记录 ESR/ELR/FAR。这保持了旧契约：任何故障都只是停机。内存
+中止由最低的故障 lane 报告：更早 lane 的效果保留，更晚 lane 不执行，
+FAR/ESR 描述该 lane。
 
 ## 8. 图和 A64 共用一组寄存器
 
@@ -276,17 +338,20 @@ V_next[i] = oldV[src[i]] * gain[i]
 一次 `m_step()` 是一个统一的机器步：
 
 1. 快照旧的 V 和 `x3`；
-2. 用旧 V 和当前 `x1`/`x2` 算出全部 `V_next`；
-3. 每个活着的核执行一条 A64 指令；
-4. 把 `V_next` 装进每个槽的 `x0`，计算加权 Hamming 距离。第 3 步的 A64 写
-   已经生效，提交不会重放它们。
+2. 用旧 V 和当前 `x1`/`x2` 算出每个槽的 `V_next`；图赋值对全部 128 槽全局生效；
+3. 对整个小组发射一条 A64 指令（一次取指，全部 lane）；
+4. 把 `V_next` 装进每个 lane 的 `x0`，计算全部 128 槽上的加权 Hamming 距离。
+   第 3 步的 A64 写已经生效，提交不会重放它们。
 
 A64 写 `x1`/`x2` 就是在线重连机制：这一拍写，下一拍读。没有单独的
 “重连”指令或设备。A64 写 `x0` 对这一拍的指令可见，但拍末的图提交会覆盖
 它。跨槽读取由图完成，不走 A64 数据通路，也不改变任何 A64 编码。
-所有核都停机时 `done` 升起；停机那一拍的图提交仍然发生。宿主可以用
-`m_cycle_begin`、`m_cycle_step`、`m_cycle_commit` 拆开这一周期，分别调度
-hart；图结果（V 和 distance）与 hart 顺序无关，A64 内存效果则按步进顺序生效。
+边界上停机的小组不打开周期；周期内停机的小组仍提交这一拍的转移，然后
+`done` 升起。坍塌型 F 让全部 128 槽一步进入坍塌态。宿主可以用
+`m_cycle_begin`、`m_cycle_step`、`m_cycle_commit` 拆开这一周期；图结果
+（V 和 distance）与 `m_step` 完全一致。周期快照在 M 内部，所以两个 M
+可以同时打开周期；同一个 M 的调用仍必须串行，因为它的寄存器文件和
+16 KiB 取指窗口由 lane 共享。
 
 SoC 启动时装入恒等图并令 `V[0] = 1`，所以经典单热态会一直保留，直到普通
 A64 代码写 `x1`/`x2`。

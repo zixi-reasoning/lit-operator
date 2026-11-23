@@ -28,7 +28,7 @@ recommended value, not a hard constant. Naming is what makes the space finite
 and discrete in an operational sense: a state is a symbol of bounded length,
 so it can be written down, enumerated, and compared. This build reflects
 \(L=32\) in its 32-bit instruction words and its 32 architectural registers
-per hart.
+per lane.
 
 The design rationale is in [architecture.md](architecture.md).
 
@@ -39,12 +39,13 @@ an integer, a struct, a grid, a tuple. One state is a point; a ball is a
 pile of points. \(F\) moves the pile to the next pile.
 
 
-## The graph lives in the 128-core register file
+## The graph lives in the 128-lane register file
 
-The current implementation is one machine: 128 A64 cores with von Neumann
-memory and EL1 exceptions. The potential V and the connection rule F live in
-those cores' register files. They are not a second array, a second design,
-or an MMIO device.
+The current implementation is one vCPU: a robot group of 128 A64 compute
+clusters (lanes) sharing one PC and one instruction stream, with von Neumann
+memory and EL1 exceptions. Lane `i` owns graph slot `i`. The potential V and
+the connection rule F live in those lanes' register files. They are not a
+second array, a second design, or an MMIO device.
 
 ```text
 x0   V[i]                potential of slot i
@@ -88,43 +89,46 @@ general dense matrix would need a different machine.
 `m_step()` advances the A64 program and one graph transition together:
 
 1. snapshot the old `x0` and `x3`;
-2. compute all 128 `V_next` values from the old V and the current `x1`/`x2`;
-3. issue one official A64 instruction on every live core, including
-   loads and stores through the shared memory bus;
-4. install `V_next` into `x0` of every slot and measure
-   \(\sum_i w_i\cdot\operatorname{popcount}(V_i\oplus V'_i)\). The A64
-   writes of step 3 already landed; commit does not replay them.
+2. compute `V_next` for every slot from the old V and the current
+   `x1`/`x2`; the graph assignment is global over all 128 slots;
+3. issue one official A64 instruction on all 128 lanes, including loads
+   and stores through the shared memory bus (one fetch, one shared PC);
+4. install `V_next` into `x0` of every lane and measure
+   \(\sum_{i=0}^{127} w_i\cdot\operatorname{popcount}(V_i\oplus V'_i)\).
+   The A64 writes of step 3 already landed; commit does not replay them.
 
 The graph read happens before A64 execution, so an `src` / `gain` written by
 this cycle's A64 instruction takes effect on the next cycle. That is live
 reconnection. An A64 write to `x0` is visible to this cycle's instruction
-but is overwritten by the graph commit at the end of the cycle. `done` rises
-when every core has halted; the halting cycle still commits one graph
-transition.
+but is overwritten by the graph commit at the end of the cycle. The group
+halt flag is one bit: a group halted at the boundary opens no cycle, while a
+group that halts during the cycle still commits that cycle's transition and
+then raises `done`. The global graph commit writes every lane's V, so a
+collapse F reaches the collapsed state for all 128 slots in one step.
 
 ## Broadcast
 
-All 128 harts share one program. Every cycle the hardware issues each live
-hart's current instruction from that shared program, using that hart's own
-registers and PC. That automatic issue port is the broadcast: it happens
-every step and the guest has no instruction, register, or MMIO page with
-which to write it. A guest writes an ordinary A64 program; nothing in a
-user program can hard-code a broadcast.
+All 128 lanes share one PC and one program. Every cycle the hardware issues
+the one current instruction to all 128 lanes, each using its own registers
+and PSTATE. That automatic group issue is the broadcast: it happens every
+step and the guest has no instruction, register, or MMIO page with which to
+write it. A guest writes an ordinary A64 program; nothing in a user program
+can hard-code a broadcast.
 
-`m_load_program()` installs the shared program that every hart runs from its
-own PC. Each hart still has its own registers, so one shared topology pass
-can write a different `src`/`gain` into each slot and reconnect all 128
-graph edges at once. The words are ordinary A64 encodings; the broadcast is
-the shared issue, not a private opcode.
+`m_load_program()` installs the shared program. Each lane still has its own
+registers, so one shared topology pass can write a different `src`/`gain`
+into each lane and reconnect all 128 graph edges at once. The words are
+ordinary A64 encodings; the broadcast is the shared issue, not a private
+opcode.
 
 `m_broadcast()` is only a host-side test shim that installs a one-word
-program and puts every hart at PC 0. No guest calls it, and the programming
+program and puts the group at PC 0. No guest calls it, and the programming
 model does not depend on it.
 
 ```c
 m_clear(&m);
 m_load_program(&m, (const uint32_t[]){ lit_a64_nop() }, 1);
-m_step(&m);                       /* 128 hart executions in one cycle */
+m_step(&m);                     /* 128 lane executions in one cycle */
 ```
 
 ## Code
@@ -144,7 +148,7 @@ m_load_program(&m, (const uint32_t[]){ lit_a64_hlt(0) }, 1);
 m_step(&m);                         /* m.x[0][0] == 15 */
 ```
 
-`m_graph_init` writes only `x0..x3`. `m_graph_set_edge` writes `x1` (the
+`m_graph_init` writes only `x0..x3` in native mode; in Linux mode it writes the shadow graph and leaves x0..x30 alone. `m_graph_set_edge` writes `x1` (the
 source) and `x2` (the gain). The host may also use `m_set_reg` directly.
 
 The example above uses the legacy program-only mode. With RAM attached, the
@@ -173,18 +177,18 @@ void m_step(M *m);
 uint64_t m_run(M *m, uint64_t max_steps);
 
 int      m_cycle_begin(M *m);
-void     m_cycle_step(M *m, int core);
+void     m_cycle_step(M *m);
 uint64_t m_cycle_commit(M *m);
 ```
 
 `m_cycle_begin` / `m_cycle_step` / `m_cycle_commit` split one `m_step()` into
-the same three phases for a host that schedules harts independently. The
-graph result — V and the cycle distance — is identical for any hart order;
-`m_cycle_commit` returns that distance. A64 side effects land when a hart is
-stepped, so harts that share RAM must synchronize their own accesses. Only
-one cycle may be open process-wide, and the calls must be serialized because
-the V snapshot and instruction window are static. `m_core_reset`,
-`m_core_start`, and `m_core_stop` provide per-hart lifecycle.
+the same three phases. `m_cycle_step` issues the group's one instruction;
+`m_cycle_commit` issues it if the host skipped the step, installs V_next, and
+returns the distance. The graph result is identical to `m_step`. The cycle
+snapshot lives in each M, so two M instances may have cycles open at once;
+the calls for one M must still be serialized because its register file and
+fetch window are shared. `m_vcpu_reset`, `m_vcpu_start`, and `m_vcpu_stop`
+provide vCPU lifecycle.
 
 `m_graph_distance()` returns the distance computed by the latest `m_step()`
 or `m_cycle_commit()`. It is only weighted Hamming:
@@ -272,15 +276,19 @@ The code only moves V forward on this integer lattice and measures \(d_H\).
 ## Build
 
 ```sh
-./sw/build.sh            # C model of the 128-core machine and graph
+./sw/build.sh            # C model of the one-vCPU robot group and graph
 ./tools/bench.sh         # broadcast + weighted-Hamming hyperfine baseline
 ./sw/clean.sh            # remove generated files, keep the build scripts
 ```
 
-`lit.c` and `lit_soc.c` have no `main`, no host I/O, and no
-`malloc`. `M` is 55,744 bytes (about 54.4 KiB) and `LitSoc` is 1,170,664
-bytes; both must stay in static storage, not on the stack. The repository
-contains no SAT code and no extension package.
+`lit.c`, `lit_soc.c`, and `lit_ooo.c` have no `main`, no host I/O, and
+no `malloc`. `M` is 127,800 bytes (about 125 KiB, including the per-lane
+128-bit vector register file) and `LitSoc` is 17,486,000 bytes (about
+16.7 MiB); both must stay in static storage, not on the stack. The shared PC and
+`mem_size` are 64-bit, so the CPU can attach RAM above 4 GiB; the SoC
+wrapper caps host-attached board RAM at `0x2_0000_0000` (8 GiB), with a
+native 1 MiB fallback. The repository contains no SAT code and no extension
+package.
 
 ## What to watch
 
@@ -292,7 +300,7 @@ contains no SAT code and no extension package.
 
 ## A small reminder
 
-`LIT_N` is 128, the graph map is `x0..x3`, and the weight is `x3`.
+`LIT_N` is 128, the native graph map is `x0..x3`, and the weight is `x3`. Linux mode keeps the same graph rule in shadow slots and frees x0..x3 for the AArch64 ABI.
 `S=(X,F)` is a discrete iteration model; do not add deep learning,
 backpropagation, attention, or complex solver special cases without an
 explicit request.

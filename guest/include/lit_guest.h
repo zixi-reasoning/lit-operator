@@ -32,9 +32,26 @@
 
 #define LIT_ALWAYS_INLINE static inline __attribute__((always_inline))
 
-/* UART console. */
+/* Per-lane identity.  TPIDRRO_EL0 is a read-only per-lane register on
+ * this CPU: lane l reads l.  It is the lane analogue of MPIDR_EL1. */
+LIT_ALWAYS_INLINE uint32_t lit_lane_id(void) {
+    uint64_t v;
+
+    __asm__ volatile ("mrs x4, tpidrro_el0\n\tmov %0, x4" : "=r"(v) : : "x4");
+    return (uint32_t)(v & 0x7fu);
+}
+
+/* UART console.  All 128 lanes execute the same store; lane 0 writes the
+ * UART and the other lanes write a private sink.  The select is a CSEL,
+ * not a branch, because a per-lane branch would be a group divergence. */
 LIT_ALWAYS_INLINE void lit_putc(int c) {
-    LIT_MMIO8(LIT_SOC_UART_BASE + LIT_SOC_UART_THR) = (uint8_t)c;
+    static volatile uint8_t lit_lane_sink[LIT_N];
+    uint32_t lane = lit_lane_id();
+    uintptr_t uart = (uintptr_t)(LIT_SOC_UART_BASE + LIT_SOC_UART_THR);
+    uintptr_t sink = (uintptr_t)&lit_lane_sink[lane];
+    uintptr_t addr = lane == 0 ? uart : sink;
+
+    *(volatile uint8_t *)addr = (uint8_t)c;
 }
 
 LIT_ALWAYS_INLINE void lit_puts(const char *s) {
@@ -85,7 +102,7 @@ LIT_ALWAYS_INLINE void lit_nop(void) {
 /* Graph access from C.  The implementations are the two void(void)
  * functions in guest/graph.S, which are the only compiled guest code
  * allowed to name x0..x3. */
-extern volatile uint64_t lit_graph_v;
+extern volatile uint64_t lit_graph_v[LIT_N];
 extern volatile uint64_t lit_graph_src;
 extern volatile uint64_t lit_graph_gain;
 

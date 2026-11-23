@@ -1,13 +1,13 @@
-/* broadcast_demo.c - run the 128-hart automatic-broadcast guest.
+/* broadcast_demo.c - run the one-vCPU, 128-lane broadcast guest.
  *
- * The guest starts harts 1..127 at one shared entry.  Every hart runs
- * the same ordinary A64 code, derives its slot from MPIDR_EL1, and
- * rewrites its own graph edge with lit_graph_ring_self().  No guest
- * code writes a broadcast instruction: the shared program and the
- * machine cycle are the broadcast.
+ * One M is one vCPU: 128 lanes share one program and one instruction
+ * issue.  Every lane reads its own TPIDRRO_EL0 identity and rewrites
+ * its own graph edge with lit_graph_ring_self().  No guest code writes
+ * a broadcast instruction: the shared program and the machine cycle
+ * are the broadcast.
  *
  * The host checks the transcript, the exit code, and that all 128
- * harts wrote their own ring edge, so the graph is one permutation
+ * lanes wrote their own ring edge, so the graph is one permutation
  * built entirely by guest code.
  *
  * Build:  cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
@@ -25,7 +25,7 @@
 #define ENTRY_EXPECTED 0x10000u
 #define HARTS 128
 
-static LitSoc soc;                       /* 1.2 MiB: never on the stack */
+static LitSoc soc;                       /* 7.7 MiB: never on the stack */
 static uint8_t image[IMAGE_CAP];
 
 static int failures;
@@ -40,12 +40,12 @@ static void check(int ok, const char *what) {
 int main(int argc, char **argv) {
     const char *path = argc > 1 ? argv[1] : "build/guest/broadcast.elf";
     static const char expect[] =
-        "broadcast: hart 0\n"
-        "broadcast: 128 harts online\n"
+        "broadcast: vcpu group\n"
+        "broadcast: 128 lanes online\n"
         "broadcast: ring live\n"
         "broadcast: ok\n";
     char out[256];
-    uint32_t entry = 0;
+    uint64_t entry = 0;
     uint64_t got;
     long n;
     int rc;
@@ -89,12 +89,12 @@ int main(int argc, char **argv) {
         check(!lit_soc_hart_running(&soc, h), "every hart stopped");
     }
 
-    /* Every hart, including hart 0, derived its own ring source from
-     * MPIDR_EL1 without any host per-slot wiring.  Together the 128
+    /* Every lane, including lane 0, derived its own ring source from
+     * TPIDRRO_EL0 without any host per-slot wiring.  Together the 128
      * edges are one permutation over the slots. */
     for (int h = 0; h < HARTS; ++h) {
         check(m_get_reg(&soc.cpu, h, 1) == (uint64_t)((h + 1) % HARTS),
-              "hart wrote its own ring src");
+              "lane wrote its own ring src");
         check(m_get_reg(&soc.cpu, h, 2) == 1, "ring gain is 1");
         check(m_get_reg(&soc.cpu, h, 3) == 1, "ring weight is 1");
     }
@@ -106,8 +106,8 @@ int main(int argc, char **argv) {
     check(lit_soc_console_available(&soc) == 0, "console drained");
 
     printf("%s", out);
-    printf("broadcast_demo: entry=0x%x exit=%u ticks=%llu %s\n",
-           entry, lit_soc_exit_code(&soc),
+    printf("broadcast_demo: entry=0x%llx exit=%u ticks=%llu %s\n",
+           (unsigned long long)entry, lit_soc_exit_code(&soc),
            (unsigned long long)lit_soc_ticks(&soc),
            failures == 0 ? "ok" : "FAILED");
     return failures == 0 ? 0 : 1;

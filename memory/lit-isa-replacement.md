@@ -16,7 +16,7 @@ Hard requirement: these must be official A64 encodings, not a private sub-machin
 
 Core identity uses `MRS Xd, MPIDR_EL1`, returning `0x40000000 | core_number` (Aff2:Aff1:Aff0). An earlier note said `TPIDR_EL0`; that was wrong and was replaced by MPIDR.
 
-Scope: integer data processing, branches, NOP/HLT, and that one system register. No load/store, FP/SIMD, exceptions, or privilege changes. SP exists but cannot be used for stack traffic without load/store.
+Scope of the 2026-11-22 landing (superseded later the same day): integer data processing, branches, NOP/HLT, and that one system register. Load/store, attached RAM, EL1 exceptions, and the SoC were added later; SP is now a real stack pointer. EL0/EL1 and an FP/SIMD/BF16 compatibility subset are now present; EL2/EL3 and full AdvSIMD are still absent.
 
 SAT3 was deleted on the user’s instruction. It is not part of this ISA and no longer exists in the repo.
 
