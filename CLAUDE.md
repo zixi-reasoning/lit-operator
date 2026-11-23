@@ -11,7 +11,7 @@ LIT is a discrete iteration system `S = (X, F)`, `T = (S, d)`, `A(t+1) = F(A(t))
 
 The "machine" is the 128 cores; their register files also hold the LIT graph. The library has no `main`, performs no host I/O, and uses no allocator. `tools/` holds runnable host-side checks.
 
-This repository is intentionally **C-only**. RTL/HDL, Verilog/SystemVerilog, test benches, the Makefile, and FPGA/chip tooling were deliberately removed; do not reintroduce them. There is also no git repository here.
+The LIT implementation is intentionally **C-only**. RTL/HDL, Verilog/SystemVerilog, test benches, the Makefile, and FPGA/chip tooling were deliberately removed; do not reintroduce them. The vendored `qemu/` directory is upstream QEMU 10.0.2 plus the LIT CPU target; treat the rest of that tree as third-party code and keep changes there limited to the LIT integration.
 
 ## Build and run
 
@@ -134,7 +134,7 @@ The host loads bytes/words (`lit_soc_load`, `lit_soc_load_words`), runs (`lit_so
 
 ### QEMU integration
 
-QEMU has no out-of-tree CPU execution backend. The product path is to register LIT as a real QEMU CPU target and machine (`lit-softmmu`, `lit-cpu`, `lit-soc`) through a QEMU source patch/branch, not as a PCI/MMIO lane device or plugin. A device host is explicitly rejected: this is a 128-vCPU CPU/SoC, not a smart peripheral. Q1 is implemented outside this repository in a QEMU 10.0.2 source tree (`/Users/lizixi/Desktop/lit-qemu`); no QEMU code lives here. Q1 registers one QEMU vCPU whose translator emits one helper call per instruction; the helper runs a full 128-hart `lit_soc_cycle_*` cycle, the QEMU PC follows hart 0, the board's RAM is mapped with `memory_region_init_ram_ptr` so TBs can be allocated, and a 1 ms realtime timer drains the UART ring to a chardev and requests shutdown when the board finishes. `QEMU_ARCH_LIT` is bit 24. Q2 (128 QEMU vCPUs, multi-threaded TCG, a 128-way barrier, and a machine lock serializing the shared fetch window) is running; Q3 is device/observability work. The full staged plan, QOM layout, and limits are in `docs/en/qemu.md` and `docs/cn/qemu.md`. Keep the native `lit_soc_*` runner as the reference for transcripts, exit codes, and exact ticks.
+QEMU has no out-of-tree CPU execution backend. The product path is to register LIT as a real QEMU CPU target and machine (`lit-softmmu`, `lit-cpu`, `lit-soc`) through a QEMU source patch/branch, not as a PCI/MMIO lane device or plugin. A device host is explicitly rejected: this is a 128-vCPU CPU/SoC, not a smart peripheral. The QEMU 10.0.2 source tree is vendored under `qemu/` in this repository; `qemu/hw/lit/model/` symlinks back to `src/` and `include/`, and QEMU build output stays untracked. Q1 registers one QEMU vCPU whose translator emits one helper call per instruction; the helper runs a full 128-hart `lit_soc_cycle_*` cycle, the QEMU PC follows hart 0, the board's RAM is mapped with `memory_region_init_ram_ptr` so TBs can be allocated, and a 1 ms realtime timer drains the UART ring to a chardev and requests shutdown when the board finishes. `QEMU_ARCH_LIT` is bit 24. Q2 (128 QEMU vCPUs, multi-threaded TCG, a 128-way barrier, and a machine lock serializing the shared fetch window) is running; Q3 is device/observability work. The full staged plan, QOM layout, and limits are in `docs/en/qemu.md` and `docs/cn/qemu.md`. Keep the native `lit_soc_*` runner as the reference for transcripts, exit codes, and exact ticks.
 
 ### ELF images and guest C
 

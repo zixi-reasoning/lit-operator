@@ -2,10 +2,9 @@
 
 [中文说明](../cn/qemu.md)
 
-**Status: Q2 is done.** The C side is the CPU contract and the authority;
-this repository stays C-only and contains no QEMU code. A QEMU 10.0.2 branch
-(a source tree outside this repository at
-`/Users/lizixi/Desktop/lit-qemu`) registers the machine as a
+**Status: Q2 is done.** The C side is the CPU contract and the authority; the
+LIT library itself stays pure C. The QEMU 10.0.2 source tree is vendored in
+`qemu/` and registers the machine as a
 `lit-softmmu` target with a `lit-cpu` QOM class and a
 `lit-soc` machine. It creates 128 QEMU vCPUs under multi-threaded TCG and
 boots both `build/guest/hello.elf` (including a hart started at run time
@@ -175,12 +174,11 @@ is not a device.
 
 ## 4. The QEMU branch as built
 
-The branch is a QEMU 10.0.2 source tree outside this repository
-(`/Users/lizixi/Desktop/lit-qemu`). The LIT model is not copied:
-`hw/lit/model/` holds relative symlinks to this repository's
-`src/lit.c`, `src/lit_soc.c`, `include/lit.h`,
-`include/lit_mmio.h`, and `include/lit_soc.h`, so the library and
-the QEMU host share one implementation.
+The vendored tree is a QEMU 10.0.2 source tree under `qemu/` in this
+repository. The LIT model is not copied: `qemu/hw/lit/model/` holds relative
+symlinks up to this repository's `src/lit.c`, `src/lit_soc.c`,
+`include/lit.h`, `include/lit_mmio.h`, and `include/lit_soc.h`, so the
+library and the QEMU host share one implementation.
 
 ```text
 configs/targets/lit-softmmu.mak          TARGET_ARCH=lit
@@ -284,9 +282,9 @@ QEMU vCPU runs one complete 128-hart cycle per translated instruction; no
 barrier is needed yet. Built and verified against QEMU 10.0.2:
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/hello.elf \
+    -kernel build/guest/hello.elf \
     -display none -serial stdio
 ```
 
@@ -325,9 +323,9 @@ qemu-system-lit: Invalid SMP CPUs 2. The min CPUs supported by machine 'lit-soc'
 The run is the Q1 command unchanged:
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/hello.elf \
+    -kernel build/guest/hello.elf \
     -display none -serial stdio
 ```
 
@@ -348,9 +346,9 @@ The second acceptance guest is `guest/broadcast.c`, built by the same
 `guest/build.sh`. It exercises the automatic issue port with all 128 harts:
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc -smp 128 \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/broadcast.elf \
+    -kernel build/guest/broadcast.elf \
     -display none -serial stdio
 ```
 

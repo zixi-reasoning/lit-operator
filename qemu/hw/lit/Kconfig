@@ -1,0 +1,4 @@
+config LIT_SOC
+    bool
+    default y
+    depends on LIT

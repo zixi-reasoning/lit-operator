@@ -117,11 +117,11 @@ Below the board, the CPU API exposes what a VMM needs: `m_core_reset`,
 graph transition with harts stepped in any order. The graph snapshot and the shared
 fetch window are static, so a host must serialize those calls. Registering
 this machine in QEMU therefore means adding a CPU target and machine, not a
-PCI device. A QEMU 10.0.2 branch outside this repository does exactly that
-(Q1: one QEMU vCPU that runs a full 128-hart cycle per instruction, boots
-`build/guest/hello.elf`, UART to a chardev, poweroff to a clean shutdown);
-the C model remains authoritative, and this repository stays C-only. The
-staged plan and the built file list are in `docs/en/qemu.md`.
+PCI device. The vendored QEMU 10.0.2 tree under `qemu/` does exactly that
+(Q2: 128 QEMU vCPUs and a lockstep barrier, booting
+`build/guest/hello.elf` and `build/guest/broadcast.elf`, UART to a chardev,
+poweroff to a clean shutdown); the C model remains authoritative. The staged
+plan and the built file list are in `docs/en/qemu.md`.
 
 ## Layout
 
@@ -138,6 +138,7 @@ sw/                       no-make C build scripts
 tools/                    bench.sh, vm_check.c, boot_demo.c, elf_demo.c,
                           broadcast_demo.c, ooo_check.c
 docs/cn|en/               machine notes, ISA, VM/SoC, and QEMU CPU port
+qemu/                     vendored QEMU 10.0.2 plus the LIT CPU target
 memory/                   exported development notes (documentation only)
 ```
 

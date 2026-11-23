@@ -8,10 +8,10 @@ image loads into RAM, hart 0 boots, harts start and stop through MMIO, the
 UART carries a console, and a poweroff port ends the run with an exit code.
 `guest/` builds freestanding C for the board. The CPU contract for a VMM is
 implemented, including per-hart reset/start/stop and a split machine cycle.
-QEMU integration is underway outside this repository: a QEMU 10.0.2 branch
-registers the machine as a CPU target and boots `hello.elf` (Q1, one QEMU
-vCPU; 128 vCPUs is Q2). This repository still has no QEMU or Linux code. The
-port registers this machine as a CPU target, not as a device: see `qemu.md`.
+QEMU integration is vendored under `qemu/`: the QEMU 10.0.2 tree registers the
+machine as a CPU target and boots `hello.elf` and `broadcast.elf` with 128
+vCPUs (Q2). The LIT library remains pure C; no Linux code is present. The port
+registers this machine as a CPU target, not as a device: see `qemu.md`.
 
 ## 1. Goal and order
 
@@ -42,7 +42,7 @@ bare-metal machine is the CPU; QEMU integration is a second host for it.
 | static `M`/`LitSoc`, no allocator, no host I/O | yes |
 | per-hart reset/start/stop and split cycle API | yes |
 | interrupts, MMU, atomics/LSE, FP/SIMD, PSCI | no |
-| QEMU CPU target and machine | Q1 done out-of-tree; Q2 next |
+| QEMU CPU target and machine | Q2 done in the vendored `qemu/` tree |
 
 ## 3. Architecture decisions
 
@@ -330,7 +330,7 @@ first.
 | 1. bare-metal CPU | done | — | memory, load/store, EL1, von Neumann fetch |
 | 2. SoC | done | 1 | RAM, UART, timer, harts, poweroff, boot |
 | 3. image loader and guest C | done | 2 | ELF64 loading, freestanding C guest |
-| 4. QEMU CPU target | L | 3, CPU contract done | Q1 runs `hello.elf`; Q2 makes 128 QEMU vCPUs |
+| 4. QEMU CPU target | L | 3, CPU contract done | Q1/Q2 done; 128 QEMU vCPUs boot `hello` and `broadcast` |
 | 5. Linux | XL | 2 | 128-vCPU Linux on the SoC |
 
 ### Phase 3 — image loading and freestanding C (done)
@@ -348,7 +348,7 @@ The loader and the guest SDK exist:
 - `tools/elf_demo.c` loads and runs the result, and `vm_check` covers the
   loader's positive and negative cases.
 
-### Phase 4 — QEMU CPU target and LIT machine (Q1 done)
+### Phase 4 — QEMU CPU target and LIT machine (Q2 done)
 
 Register the machine as a CPU, not as a peripheral. This is a QEMU source
 branch, because QEMU has no out-of-tree CPU backend. The C model has the

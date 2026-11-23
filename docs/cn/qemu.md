@@ -2,10 +2,9 @@
 
 [English](../en/qemu.md)
 
-**状态：Q2 已经完成。** C 侧是 CPU 契约，也是权威；本仓库继续保持纯 C，
-不含 QEMU 代码。QEMU 10.0.2 分支（位于本仓库之外的源码树
-`/Users/lizixi/Desktop/lit-qemu`）把机器注册成 `lit-softmmu`
-target、`lit-cpu` QOM class 和 `lit-soc` machine。它在多线程 TCG 下创建
+**状态：Q2 已经完成。** C 侧是 CPU 契约，也是权威；LIT 库本身继续是纯 C。
+QEMU 10.0.2 源码树已经作为嵌套目录放进 `qemu/`，它把机器注册成
+`lit-softmmu` target、`lit-cpu` QOM class 和 `lit-soc` machine。它在多线程 TCG 下创建
 128 个 QEMU vCPU，能启动 `build/guest/hello.elf`（包括通过 MMIO 在运行中
 启动的 hart 1）和 `build/guest/broadcast.elf`（128 个 hart 全部运行，各自
 改写自己的图边）。Q3 是可观测性和设备；Linux 还没有开始。
@@ -150,10 +149,9 @@ Q1 走第二条：machine 只创建一个 QEMU vCPU，每条被翻译的指令�
 
 ## 4. 实际建出来的 QEMU 分支
 
-分支是 QEMU 10.0.2 源码树，位于本仓库之外
-（`/Users/lizixi/Desktop/lit-qemu`）。LIT 模型没有被复制：
-`hw/lit/model/` 里是相对符号链接，指向本仓库的 `src/lit.c`、
-`src/lit_soc.c`、`include/lit.h`、`include/lit_mmio.h`、
+分支是 QEMU 10.0.2 源码树，已经作为嵌套目录放在本仓库的 `qemu/` 下。
+LIT 模型没有被复制：`qemu/hw/lit/model/` 里是相对符号链接，指回本仓库的
+`src/lit.c`、`src/lit_soc.c`、`include/lit.h`、`include/lit_mmio.h`、
 `include/lit_soc.h`，所以库和 QEMU 宿主共用同一份实现。
 
 ```text
@@ -246,9 +244,9 @@ Q1 的客户机内存访问走模型自己的总线，而不是 QEMU 地址空�
 构建并验证：
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/hello.elf \
+    -kernel build/guest/hello.elf \
     -display none -serial stdio
 ```
 
@@ -284,9 +282,9 @@ qemu-system-lit: Invalid SMP CPUs 2. The min CPUs supported by machine 'lit-soc'
 运行命令与 Q1 完全相同：
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/hello.elf \
+    -kernel build/guest/hello.elf \
     -display none -serial stdio
 ```
 
@@ -306,9 +304,9 @@ MMIO 的 hart-start 寄存器启动 hart 1；该 hart 的 vCPU 被模型的开�
 它用全部 128 个 hart 验证自动发射端口：
 
 ```sh
-/Users/lizixi/Desktop/lit-qemu/build/qemu-system-lit \
+qemu/build/qemu-system-lit \
     -M lit-soc -smp 128 \
-    -kernel /Users/lizixi/Desktop/lit-arch/build/guest/broadcast.elf \
+    -kernel build/guest/broadcast.elf \
     -display none -serial stdio
 ```
 

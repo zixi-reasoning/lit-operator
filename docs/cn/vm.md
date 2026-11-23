@@ -6,10 +6,11 @@
 `src/lit_soc.c` 是包在它外面的板子。ELF64 或原始镜像装进 RAM，
 hart 0 启动，hart 通过 MMIO 启停，UART 提供控制台，写退出口带着退出码
 结束运行。`guest/` 能为这块板编译裸机 C。给 VMM 用的 CPU 契约已经实现，
-包括每 hart 复位/启停和可拆分的机器周期。QEMU 集成已在本仓库之外起步：
-QEMU 10.0.2 分支把机器注册成 CPU target，已经能启动 `hello.elf`（Q1，一个
-QEMU vCPU；128 vCPU 是 Q2）。本仓库仍然没有 QEMU 或 Linux 代码。移植把
-这台机器注册成 CPU target，而不是设备：见 `qemu.md`。
+包括每 hart 复位/启停和可拆分的机器周期。QEMU 集成已经作为 `qemu/` 嵌套
+目录放进本仓库：QEMU 10.0.2 源码树把机器注册成 CPU target，已经能用 128 个
+vCPU 启动 `hello.elf` 和 `broadcast.elf`（Q2）。LIT 库本身仍然是纯 C；
+仓库里没有 Linux 代码。移植把这台机器注册成 CPU target，而不是设备：见
+`qemu.md`。
 
 ## 1. 目标与顺序
 
@@ -40,7 +41,7 @@ QEMU 集成只是它的第二个宿主。
 | 静态 `M`/`LitSoc`，无分配器，无宿主 I/O | 有 |
 | 每 hart 复位/启停和拆分周期 API | 有 |
 | 中断、MMU、原子指令/LSE、FP/SIMD、PSCI | 没有 |
-| QEMU CPU target 和 machine | Q1 已在树外完成；Q2 是下一步 |
+| QEMU CPU target 和 machine | Q2 已在仓库内 `qemu/` 树完成 |
 
 ## 3. 架构决定
 
@@ -305,7 +306,7 @@ Q1 走调度器路线：唯一的 QEMU vCPU 把周期串行化。公开 API 把�
 | 1. 裸机 CPU | 完成 | — | 内存、load/store、EL1、冯诺依曼取指 |
 | 2. SoC | 完成 | 1 | RAM、UART、定时器、hart、退出、启动 |
 | 3. 镜像加载与客户机 C | 完成 | 2 | ELF64 加载，裸机 C 客户机 |
-| 4. QEMU CPU target | L | 3、CPU 契约已完成 | Q1 跑起 `hello.elf`；Q2 注册 128 个 QEMU vCPU |
+| 4. QEMU CPU target | L | 3、CPU 契约已完成 | Q1/Q2 都完成；128 个 QEMU vCPU 能跑 `hello` 和 `broadcast` |
 | 5. Linux | XL | 2 | SoC 上跑 128 vCPU Linux |
 
 ### 阶段 3 —— 镜像加载与裸机 C（完成）
@@ -322,7 +323,7 @@ Q1 走调度器路线：唯一的 QEMU vCPU 把周期串行化。公开 API 把�
   `SVC` 超调用约定；
 - `tools/elf_demo.c` 装载并运行结果，`vm_check` 覆盖加载器的正反用例。
 
-### 阶段 4 —— QEMU CPU target 与 LIT machine（Q1 完成）
+### 阶段 4 —— QEMU CPU target 与 LIT machine（Q2 完成）
 
 把机器注册成 CPU，而不是外设。由于 QEMU 没有树外 CPU 后端，这是在 QEMU
 源码分支上做。C 模型已经备好 VMM 侧契约：
