@@ -217,5 +217,5 @@ The guest C ABI is **not AAPCS**. AAPCS assigns arguments to `x0..x7` and return
 - Guest C keeps the restricted `void(void)` ABI; only `guest/graph.S` may name `x0..x3`. The build gate must keep rejecting compiled code that steals a graph register.
 - The ELF loader validates every `PT_LOAD` before touching RAM and never loads above `lit_soc_image_limit(soc)`.
 - Comments are MIT-undergraduate-style English.
-- `docs/en/` and `docs/cn/` mirror each other (`architecture.md`, `lit.md`, `isa.md`, `vm.md`, `qemu.md`); keep both in sync when changing documented behavior. `README.md` is English.
+- `docs/en/` and `docs/cn/` mirror each other (`architecture.md`, `lit.md`, `isa.md`, `vm.md`, `qemu.md`); keep both in sync when changing documented behavior. `README.md` is Chinese (the default GitHub view); the English reference lives under `docs/en/`. Keep the README's sizes, feature list, and check counts in sync with the docs.
 - When `sizeof(M)` or the SoC layout changes, update the documented numbers and the smoke-check invariant in the same change.
