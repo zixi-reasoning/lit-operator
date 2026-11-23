@@ -2,9 +2,9 @@
 - [LIT 形式核心](lit-formal-core.md) — S=(X,F), X=V_{L=32}, F=f_{L=32}, T=(S,d)；L 为有限符号描述长度，推荐 32、可配置；收敛证书在机器外
 - [LIT C 子集](lit-c-subset.md) — Python 字节码、C99 子集解释器和桥接层都已删除；只保留 LIT 模型和 128 核 A64 C 虚拟机
 - [LIT 换指令集](lit-isa-replacement.md) — 128 核 × 真 AArch64 寄存器、官方 32 位编码、每核 PC；SAT 已删
-- [LIT 当前状态](lit-project-state.md) — 2026-11-23 已改名 LIT/lit-arch；Q2 128 vCPU 屏障+poweroff 修复+broadcast 验收全过；新增 lit_ooo 四态乱序控制层；M=55,744，LitSoc=1,170,664
+- [LIT 当前状态](lit-project-state.md) — 2026-11-23 LIT/lit-arch；Q2 128 vCPU 全过；lit_ooo 已焊进每周期并编进 QEMU；3 主张+乱序为二级；旧 lit-qemu 已删；M=55,744
 - [LIT 动态图](lit-dynamic-graph.md) — 图映射到 x0..x3；每槽一条乘边 V_next=V[src]*gain 直接赋值；重连必须自动，不做模式位/MMIO 页
 - [LIT 广播](lit-broadcast.md) — 广播是硬件每周期自动发射端口，用户不能手写；一条共享程序进入 128 个 hart；Q2 用 128 vCPU 屏障兑现
 - [LIT 二分图线性化](lit-bipartite-linearization.md) — src/gain 是稠密 N×N 矩阵的两数组压缩存法（信奥赛技巧），不是二分图
-- [LIT 乱序 FSM](lit-ooo-fsm.md) — 乱序执行=前驱计数驱动的 READY/ISSUE/EXEC/COMMIT 四态机；最小号发射、顺序提交、外部占用；不做启发式/模式位
+- [LIT 乱序 FSM](lit-ooo-fsm.md) — 四态前驱计数 FSM 已焊进每周期（到达顺序执行、0..127 提交）；是二级结论不是第四主张；不做启发式/模式位
 - [LIT VM 路线](lit-vm-roadmap.md) — 裸机/镜像/VMM 契约已通；Q2 128 vCPU 已跑通；Q3 观察/设备下一步；绝不做 lane 外设；Linux 最后
