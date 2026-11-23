@@ -70,6 +70,30 @@ visible to that cycle's instruction but the graph commit overwrites it. The
 halting cycle still commits one graph transition. `done` rises when every
 core is halted.
 
+### Three claims in the clock loop
+
+The machine's selling point is three steps that happen unconditionally in
+every cycle, and that a guest cannot address at all:
+
+1. **Broadcast.** One instruction is issued on every live hart from the
+   shared program store. There is no broadcast opcode; the hardware issue
+   port is the broadcast.
+2. **Dynamic graph move.** The snapshot computes
+   `V_next[i] = oldV[src[i]] * gain[i]`, moving potential along the graph.
+   Writing `x1`/`x2` with ordinary A64 code changes the move for the next
+   cycle.
+3. **Weighted Hamming.** At commit the machine measures
+   `d = sum(weight[i] * popcount(oldV[i] ^ newV[i]))`. This is the lock on
+   the state: `d = 0` is a fixed point.
+
+No guest instruction, MMIO register, or mode bit enables, disables, or
+addresses any of the three. They are CPU behavior, like a clock, not an API.
+
+Out-of-order issue is a secondary consequence for modern parallel CPUs, not
+a fourth architectural claim. Every cycle also opens a 128-slot issue window
+with all `p_i = 0`; harts may execute in arrival order, but commit retires
+`0..127` before `V_next` is installed. It changes neither `V` nor `d`.
+
 ## Von Neumann memory
 
 The machine is not Harvard. With RAM attached (`m_attach_memory`), a PC is a
@@ -136,7 +160,7 @@ src/lit_ooo.c        predecessor-count execution control in C
 guest/                    freestanding C guest SDK, crt0, linker script
 sw/                       no-make C build scripts
 tools/                    bench.sh, vm_check.c, boot_demo.c, elf_demo.c,
-                          broadcast_demo.c, ooo_check.c
+                          broadcast_demo.c, ooo_check.c, pillars_check.c
 docs/cn|en/               machine notes, ISA, VM/SoC, and QEMU CPU port
 qemu/                     vendored QEMU 10.0.2 plus the LIT CPU target
 memory/                   exported development notes (documentation only)
@@ -392,6 +416,19 @@ clearing, and malformed-image rejection). `tools/ooo_check.c` checks the
 four-state issue controller: predecessor counts, out-of-order issue with
 in-order commit, external holds, cycle detection, the 128-op limit, and
 repeatability.
+
+`tools/pillars_check.c` is the single acceptance gate for the clock loop. It
+runs one machine sequence that exercises broadcast (all 128 harts execute the
+shared instruction), the dynamic graph move (an `x1` write reconnects the
+next cycle), weighted Hamming (the `x3` weights produce distance 6), and the
+secondary out-of-order window (issue 127..0, commit 0..127) on the same
+machine: `557 checks, 0 failures`.
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
+   tools/pillars_check.c lib/liblit.a -o /tmp/pillars_check
+/tmp/pillars_check
+```
 
 `tools/bench.sh` uses hyperfine (`brew install hyperfine`) and measures one
 shared A64 program advancing every core, weighted Hamming over all 128 slots,

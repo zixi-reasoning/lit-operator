@@ -118,6 +118,22 @@ int lit_ooo_state(int op) {
     return ooo_valid(op) ? (int)ooo_ops[op].state : -1;
 }
 
+int lit_ooo_execute(int op) {
+    if (!ooo_valid(op))
+        return 0;
+    if (ooo_ops[op].state != LIT_OP_READY
+        || ooo_ops[op].remaining != 0)
+        return 0;
+
+    /* Issue and execute complete in this call.  The trace still records
+     * execution order, and lit_ooo_tick() retires from the head, so a
+     * later call may execute while an earlier one waits to commit. */
+    ooo_ops[op].state = LIT_OP_ISSUE;
+    ooo_issue_trace[ooo_issue_n++] = (uint8_t)op;
+    ooo_ops[op].state = LIT_OP_EXEC;
+    return 1;
+}
+
 int lit_ooo_tick(void) {
     int progress = 0;
 

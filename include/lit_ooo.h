@@ -68,6 +68,14 @@ int lit_ooo_pred_count(int op);
 /* True while op has never been issued and its predecessor count is 0. */
 int lit_ooo_ready(int op);
 
+/* Execute one eligible op immediately: READY -> ISSUE -> EXEC in one
+ * call.  The ISSUE state is transient, but the issue trace records this
+ * op, and a later lit_ooo_tick() retires it at its program-order turn.
+ * This is the form the LIT cycle uses: every slot op has p_i = 0 at the
+ * cycle boundary, harts may arrive in any order, and commit stays in
+ * slot order.  Returns 1 if the op was eligible, 0 otherwise. */
+int lit_ooo_execute(int op);
+
 /* State value, or -1 for an out-of-range op. */
 int lit_ooo_state(int op);
 

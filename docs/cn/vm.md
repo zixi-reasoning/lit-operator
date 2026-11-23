@@ -66,8 +66,10 @@ CPU 就从 RAM 重新填满它：
 
 ### 3.2 图是 CPU 特性，不是设备
 
-没有 `m_vm_enable`，没有模式开关，没有图的 MMIO 页面，也没有宿主的
-“重连”调用。`x0..x3` 在所有模式下都留给图：
+没有 `m_vm_enable`，没有模式开关，没有图的 MMIO 页面，也没有运行时宿主的
+“重连”调用。（`m_graph_set_edge` 和 `m_graph_init` 只是宿主装载初始拓扑的
+辅助接口，例如 `lit_soc_boot` 内部会用到；运行中的客户程序永远不需要它们。）
+`x0..x3` 在所有模式下都留给图：
 
 ```text
 x0 V    x1 src    x2 gain    x3 weight

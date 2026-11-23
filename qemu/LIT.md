@@ -6,9 +6,10 @@ two side-by-side directories.
 
 The LIT library remains the authority. QEMU does not contain a second CPU
 model: `hw/lit/model/` holds relative symlinks back to the repository's
-`src/lit.c`, `src/lit_soc.c`, `include/lit.h`, `include/lit_mmio.h`, and
-`include/lit_soc.h`. Moving this repository as a whole keeps those links
-valid.
+`src/lit.c`, `src/lit_soc.c`, `src/lit_ooo.c`, `include/lit.h`,
+`include/lit_mmio.h`, `include/lit_soc.h`, and `include/lit_ooo.h`. Moving
+this repository as a whole keeps those links valid, and the QEMU cycle runs
+the same per-cycle out-of-order control path as the native library.
 
 ## LIT integration files
 

@@ -43,7 +43,9 @@ product.
 
 Out-of-order control is likewise not a device. `lit_ooo` is a CPU-internal
 finite-state machine — predecessor counts, deterministic issue, in-order
-commit — and it runs inside the model that every QEMU vCPU already calls.
+commit — and it is compiled into the same model the QEMU helper calls. Each
+barrier cycle opens a 128-slot issue window, the arriving vCPUs execute in
+arrival order, and commit retires `0..127` before installing `V_next`.
 Plugging the CPU into a QEMU machine therefore needs no bus, no MMIO page,
 and no extra peripheral. If the model later grows a multi-instruction
 window, the QEMU helper and barrier do not change: the guest still sees one
@@ -177,8 +179,9 @@ is not a device.
 The vendored tree is a QEMU 10.0.2 source tree under `qemu/` in this
 repository. The LIT model is not copied: `qemu/hw/lit/model/` holds relative
 symlinks up to this repository's `src/lit.c`, `src/lit_soc.c`,
-`include/lit.h`, `include/lit_mmio.h`, and `include/lit_soc.h`, so the
-library and the QEMU host share one implementation.
+`src/lit_ooo.c`, `include/lit.h`, `include/lit_mmio.h`, `include/lit_soc.h`,
+and `include/lit_ooo.h`, so the library and the QEMU host share one
+implementation, including the per-cycle out-of-order control path.
 
 ```text
 configs/targets/lit-softmmu.mak          TARGET_ARCH=lit

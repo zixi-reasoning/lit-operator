@@ -33,10 +33,11 @@ LIT 只把 CPU/SoC target 接进去。RAM 和五个设备页留在 LIT 模型里
 这就是为什么产品是 target，不是设备。
 
 乱序执行控制同样不是设备。`lit_ooo` 是 CPU 内部的有限状态机——前驱计数、
-确定性发射、顺序提交——它跑在每个 QEMU vCPU 已经调用的同一个模型里。
-所以把 CPU 接进任意 QEMU machine 不需要总线、MMIO 页或额外外设。将来模型
-长出多指令窗口时，QEMU 的 helper 和屏障也不用改：客户机看到的仍然是每个
-屏障一个机器周期。
+确定性发射、顺序提交——它和 QEMU helper 调用的是同一份模型，并且真的编译
+进这条路径。每个屏障周期打开一个 128 槽发射窗口，到达的 vCPU 按到达顺序
+执行，提交按 `0..127` 顺序完成后再安装 `V_next`。所以把 CPU 接进任意 QEMU
+machine 不需要总线、MMIO 页或额外外设。将来模型长出多指令窗口时，QEMU 的
+helper 和屏障也不用改：客户机看到的仍然是每个屏障一个机器周期。
 
 当前 `LitSoc` 带 1 MiB 静态 RAM 和五个 MMIO 页。要跑 4 GB 的 Fedora 之类
 的客户机，RAM 需要改成 QEMU 提供的后端，同时改模型的内存映射；那是内存
@@ -151,8 +152,9 @@ Q1 走第二条：machine 只创建一个 QEMU vCPU，每条被翻译的指令�
 
 分支是 QEMU 10.0.2 源码树，已经作为嵌套目录放在本仓库的 `qemu/` 下。
 LIT 模型没有被复制：`qemu/hw/lit/model/` 里是相对符号链接，指回本仓库的
-`src/lit.c`、`src/lit_soc.c`、`include/lit.h`、`include/lit_mmio.h`、
-`include/lit_soc.h`，所以库和 QEMU 宿主共用同一份实现。
+`src/lit.c`、`src/lit_soc.c`、`src/lit_ooo.c`、`include/lit.h`、
+`include/lit_mmio.h`、`include/lit_soc.h`、`include/lit_ooo.h`，所以库和
+QEMU 宿主共用同一份实现，连每个周期的乱序控制路径也是同一份。
 
 ```text
 configs/targets/lit-softmmu.mak          TARGET_ARCH=lit

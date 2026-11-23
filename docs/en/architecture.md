@@ -242,10 +242,16 @@ V_{t+1} = V_t F_t.
 `include/lit_ooo.h` and `src/lit_ooo.c` implement the controller with static
 state and no allocator; `tools/ooo_check.c` checks the predecessor rule,
 out-of-order issue with in-order commit, external holds, cycle detection, the
-128-op limit, and repeatability. The current machine issues one A64
-instruction per hart per cycle, so it has no multi-instruction window to
-reorder yet; the controller is the layer a wider window plugs into, not a
-mode bit on the graph.
+128-op limit, and repeatability. The machine wires this controller into
+every cycle: `m_cycle_begin` opens a 128-slot issue window with `p_i = 0`,
+`m_cycle_step` admits and executes each hart's single instruction in
+arrival order, and `m_cycle_commit` retires the window in slot order before
+installing `V_next`. Thus execution order is the hardware/VMM arrival order,
+commit order is fixed at `0..LIT_N-1`, and neither is guest-configurable.
+Out-of-order issue is the secondary adaptation to modern parallel CPUs, not
+a fourth architectural claim: it changes neither `V` nor `d`. A future
+multi-instruction window widens the same controller without changing the
+one-instruction-per-hart broadcast contract.
 
 ## 6. The convergence certificate is external
 

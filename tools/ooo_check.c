@@ -203,8 +203,28 @@ static void test_repeat(void) {
     }
 }
 
+/* The per-cycle form used by the CPU: execute ops in arbitrary order,
+ * then retire the whole window in program order. */
+static void test_execute_order(void) {
+    check(lit_ooo_begin(4), "execute: begin");
+    check(lit_ooo_execute(3), "execute: op 3");
+    check(lit_ooo_execute(2), "execute: op 2");
+    check(lit_ooo_execute(1), "execute: op 1");
+    check(lit_ooo_execute(0), "execute: op 0");
+    check(lit_ooo_state(3) == LIT_OP_EXEC, "execute: 3 is EXEC");
+    check(!lit_ooo_execute(0), "execute: repeat rejected");
+    check(lit_ooo_tick() == 0, "execute: tick retires all");
+    check(lit_ooo_committed_count() == 4, "execute: four committed");
+    check(issue_at(0, 3) && issue_at(1, 2)
+          && issue_at(2, 1) && issue_at(3, 0),
+          "execute: issue order 3,2,1,0");
+    for (int i = 0; i < 4; ++i)
+        check(commit_at(i, i), "execute: commit order 0..3");
+}
+
 int main(void) {
     test_diamond();
+    test_execute_order();
     test_out_of_order();
     test_cycle();
     test_reject();

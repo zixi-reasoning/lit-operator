@@ -68,8 +68,11 @@ there is no data memory. This keeps the old graph experiments reproducible.
 
 ### 3.2 The graph is a CPU feature, not a device
 
-There is no `m_vm_enable`, no mode switch, no graph MMIO page, and no host
-"reconnect" call. `x0..x3` are reserved for the graph in every mode:
+There is no `m_vm_enable`, no mode switch, no graph MMIO page, and no runtime
+host "reconnect" call. (`m_graph_set_edge` and `m_graph_init` exist only as
+host-side setup aids for loading a starting topology, such as inside
+`lit_soc_boot`; the running guest never needs them.) `x0..x3` are reserved for
+the graph in every mode:
 
 ```text
 x0 V    x1 src    x2 gain    x3 weight

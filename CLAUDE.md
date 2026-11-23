@@ -40,11 +40,12 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude tools/boot_demo.c lib/liblit.a -
 cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude tools/elf_demo.c lib/liblit.a -o /tmp/elf_demo && /tmp/elf_demo
 cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude tools/broadcast_demo.c lib/liblit.a -o /tmp/broadcast_demo && /tmp/broadcast_demo
 cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude tools/ooo_check.c lib/liblit.a -o /tmp/ooo_check && /tmp/ooo_check
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude tools/pillars_check.c lib/liblit.a -o /tmp/pillars_check && /tmp/pillars_check
 ```
 
 `guest/build.sh` needs an `aarch64-elf` GCC toolchain (Homebrew: `aarch64-elf-gcc`). It cross-compiles the guest C with `x0..x3` fixed, disassembles every compiled guest object except `graph.S` to prove those registers are unused, links, and emits `build/guest/hello.elf` and `build/guest/broadcast.elf` plus `.bin`.
 
-`vm_check` runs the core and SoC checks (currently 1243 checks, 0 failures, `sizeof(M) = 55,744`). `boot_demo` loads a hand-encoded A64 image into RAM, boots hart 0, starts hart 1 through MMIO, synchronizes on a RAM flag, prints through the UART, and powers off with exit code `0x600D`. `elf_demo` loads `build/guest/hello.elf` with `lit_soc_load_elf`, runs the compiled C guest, and checks its console, exit code, and graph state. `broadcast_demo` loads `build/guest/broadcast.elf`, which starts all 128 harts at one entry; every hart derives its slot from `MPIDR_EL1` and rewrites its own edge, and the host checks the transcript, exit code, and the resulting ring permutation in `x1..x3`.
+`vm_check` runs the core and SoC checks (currently 1243 checks, 0 failures, `sizeof(M) = 55,744`). `boot_demo` loads a hand-encoded A64 image into RAM, boots hart 0, starts hart 1 through MMIO, synchronizes on a RAM flag, prints through the UART, and powers off with exit code `0x600D`. `elf_demo` loads `build/guest/hello.elf` with `lit_soc_load_elf`, runs the compiled C guest, and checks its console, exit code, and graph state. `broadcast_demo` loads `build/guest/broadcast.elf`, which starts all 128 harts at one entry; every hart derives its slot from `MPIDR_EL1` and rewrites its own edge, and the host checks the transcript, exit code, and the resulting ring permutation in `x1..x3`. `pillars_check` runs one machine sequence that exercises the three architectural claims every cycle — broadcast, the dynamic graph move, weighted Hamming — plus the secondary out-of-order issue/commit window, and checks 557 assertions with 0 failures. The QEMU acceptance is `qemu/build/qemu-system-lit -M lit-soc -kernel build/guest/hello.elf -display none -serial stdio` and the same with `-smp 128` and `broadcast.elf`; both must print their four-line transcript and exit 13.
 
 Useful invariants:
 
@@ -53,7 +54,7 @@ Useful invariants:
 
 ## Architecture
 
-The public surface is `include/lit.h` and `include/lit_soc.h`; the implementation is `src/lit.c` and `src/lit_soc.c`. Read them before changing semantics.
+The public surface is `include/lit.h`, `include/lit_soc.h`, `include/lit_ooo.h`, and `include/lit_mmio.h`; the implementation is `src/lit.c`, `src/lit_soc.c`, and `src/lit_ooo.c`. Read them before changing semantics.
 
 ### Machine state (`M`)
 
@@ -102,7 +103,7 @@ x0 V     x1 src     x2 gain     x3 weight
 
 ### Out-of-order control layer
 
-`include/lit_ooo.h` and `src/lit_ooo.c` implement issue control as a finite-state machine: `LitOpState { READY, ISSUE, EXEC, COMMIT }`, predecessor count `p_i`, deterministic lowest-index issue, in-order commit, and external holds for predecessors outside the window. It is a library control layer, not a graph mode: the V update, the automatic reconnection, and the one-instruction-per-hart cycle are unchanged. Because the broadcast and V snapshot make every slot's operands available at the cycle boundary, the 128 slot ops have `p_i = 0`; do not add a graph mode bit or route this through MMIO. `tools/ooo_check.c` is the gate for the predecessor rule, out-of-order issue with in-order commit, cycle detection, and repeatability. A future multi-instruction window may use this layer; do not silently change the one-instruction-per-cycle contract without updating the ISA/VM docs and checks.
+`include/lit_ooo.h` and `src/lit_ooo.c` implement issue control as a finite-state machine: `LitOpState { READY, ISSUE, EXEC, COMMIT }`, predecessor count `p_i`, deterministic lowest-index issue, in-order commit, and external holds for predecessors outside the window. It is wired into every machine cycle, not a graph mode: `m_cycle_begin` opens a 128-slot window, `m_cycle_step` admits each hart's single instruction in arrival order, and `m_cycle_commit` retires `0..LIT_N-1` before installing `V_next`. Because the broadcast and V snapshot make every slot's operands available at the cycle boundary, all slot ops have `p_i = 0`; execution order may follow hart arrival, but commit order is fixed and architectural results are unchanged. Out-of-order is the secondary modern-CPU adaptation, not a fourth architectural claim. Do not add a mode bit or route it through MMIO. `tools/ooo_check.c` and `tools/pillars_check.c` are the gates. A future multi-instruction window may widen this layer; do not silently change the one-instruction-per-hart contract without updating the ISA/VM docs and checks.
 
 ### A64 implementation
 

@@ -37,6 +37,7 @@
  */
 
 #include "lit.h"
+#include "lit_ooo.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -2244,6 +2245,13 @@ int m_cycle_begin(M *m) {
     for (int c = 0; c < LIT_N; ++c)
         graph_next_v[c] = graph_next_slot(m, c, graph_old_v);
 
+    /* The cycle is also one issue window.  Every slot has p_i = 0
+     * because the graph snapshot supplies all operands, so no slot op
+     * waits on another.  The host may present harts in any order;
+     * execution is out of order, while retirement below is fixed at
+     * 0..LIT_N-1.  This is unconditional silicon behavior, not a mode. */
+    (void)lit_ooo_begin(LIT_N);
+
     memset(graph_cycle_arrived, 0, sizeof graph_cycle_arrived);
     graph_cycle_m = m;
     graph_cycle_active = 1;
@@ -2255,6 +2263,13 @@ void m_cycle_step(M *m, int core) {
         return;
     if (core < 0 || core >= LIT_N || graph_cycle_arrived[core])
         return;
+
+    /* This hart's one instruction is its slot op.  The controller admits
+     * it; every slot has p_i = 0, so admission always succeeds.  Arrival
+     * order is the execution order; commit still retires in slot order. */
+    if (!lit_ooo_execute(core))
+        return;
+
     graph_cycle_arrived[core] = 1;
     cpu_issue_one(m, core);
 }
@@ -2265,7 +2280,17 @@ uint64_t m_cycle_commit(M *m) {
     if (m == 0 || !graph_cycle_active || graph_cycle_m != m)
         return 0;
 
-    /* Phase 3: graph commit.  Every slot takes its new V, including
+    /* Phase 3: retire the cycle's slot ops in program order.  A hart
+     * that was not stepped still owns a graph slot, so its op retires
+     * as a no-op; a correct VMM steps every hart.  `lit_ooo_tick()`
+     * commits from the head, so the issue order may be arbitrary but
+     * the architectural order is exactly 0..LIT_N-1. */
+    for (int c = 0; c < LIT_N; ++c)
+        if (lit_ooo_state(c) == LIT_OP_READY)
+            (void)lit_ooo_execute(c);
+    (void)lit_ooo_tick();
+
+    /* Phase 4: graph commit.  Every slot takes its new V, including
      * slots whose hart is halted or was not stepped this cycle.  x0 is
      * architectural V, so an A64 write to x0 is visible to the
      * instruction but is overwritten here. */
