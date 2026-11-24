@@ -125,19 +125,16 @@ AVX-512，2×16 GB DDR5-5600（理论 89.6 GB/s），1 TB NVMe。
 - 带宽诚实口径：2^8 B/cycle × 2.4 GHz = 614.4 GB/s 理论，但物理
   DDR5-5600 双通道只有 89.6 GB/s（实际约 70–80），差 6.86×；2.4 GHz 下
   物理 DRAM 只够约 37.3 B/cycle。2^8 是硅片/虚拟峰值，不是本机实测承诺。
-- 裸机/寄生入口在 `vm/baremetal/`：
-  - **GRUB `LIT SoC`（当前安装的入口）**：GRUB 加载宿主 kernel +
-    自定义 dracut initramfs，`pre-pivot` hook 在切进 Fedora 之前直接
-    exec LIT QEMU；没有 Fedora 用户态，宿主内核供硬件/总线。VNC
-    `0.0.0.0:1`，串口走机器 console；guest RAM 默认 host `MemTotal` 减
-    1 GiB（本机 26633 MiB），QEMU 起不来会回退到 Fedora。
-  - **真 multiboot2 stub**：`lit.elf` 直接由 GRUB 加载，进 long mode、
-    串口/VGA、内存图、裸机 32 簇 V/F 图；没有商品 x86 后端，不是可用 SoC。
+- 裸机入口在 `vm/baremetal/`：**GRUB `LIT SoC`** 加载宿主 kernel +
+  自定义 dracut initramfs，`pre-pivot` hook 在切进 Fedora 之前直接
+  exec LIT QEMU；没有 Fedora 用户态，宿主内核供硬件/总线。QEMU 用
+  SDL/KMSDRM 把安装界面直接画到物理显示器，不再走 VNC；guest RAM
+  默认 host `MemTotal` 减 1 GiB（本机 26633 MiB），QEMU 起不来会回退
+  到 Fedora。
 
 ```sh
 ./vm/baremetal/initramfs/build.sh
 sudo ./vm/baremetal/install-grub.sh   # 备份 grub.cfg，保留 Fedora 回退
-./vm/baremetal/build.sh               # 真裸金属 stub
 ```
 
 详见 [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) 第 9 节。

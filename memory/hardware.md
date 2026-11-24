@@ -59,13 +59,14 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 - 已安装的 `LIT SoC` GRUB 项：宿主 `vmlinuz-6.19.10-300.fc44` +
   `/boot/lit-initramfs-6.19.10-300.fc44.x86_64.img`。initramfs 的
   `pre-pivot` hook 在 pivot 前 exec LIT QEMU；宿主内核供硬件/总线，
-  没有 Fedora 用户态。QEMU 2D `virtio-vga`、VNC `0.0.0.0:1`、
+  没有 Fedora 用户态。QEMU 2D `virtio-vga`、SDL/KMSDRM 直接画到物理
+  显示器（`-display sdl,gl=off`，VNC 只在 `LIT_VNC_FALLBACK=1` 时用）、
   `-serial stdio`、12×32；guest RAM 默认 host `MemTotal` - 1 GiB
   （本机 26633 MiB，`LIT_MEM` 可覆盖）；home btrfs subvol rw 挂载，
   使用 `img/`。Fedora 仍是默认项；hook 失败会 pivot 回 Fedora。
   **未实测重启。**
-- 真裸金属 stub 在 `build/baremetal/lit.elf`：multiboot2、long mode、
-  串口/VGA、内存图、32 簇 V/F 图 10,000 拍；无 x86 后端。
+- 真裸金属 `lit.elf` stub 曾实测 GRUB multiboot2、long mode、内存图和
+  32 簇 V/F 图，但没有 QEMU/x86 后端，已作为中间产物删除。
 - 改 GRUB 前先备份 `/boot/grub2/grub.cfg`，保留 Fedora 回退；安装器
   把旧 `/etc/grub.d/40_lit_soc` 备份到 `/root` 下，避免 grub2-mkconfig
   把备份再当菜单项。

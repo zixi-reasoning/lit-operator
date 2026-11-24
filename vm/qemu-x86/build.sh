@@ -14,7 +14,7 @@ mkdir -p "$build"
 if [ ! -f "$build/build.ninja" ]; then
     (cd "$build" && "$qemu/configure" \
         --target-list=x86_64-softmmu \
-        --disable-werror --disable-docs --disable-gtk --disable-sdl \
+        --disable-werror --disable-docs --disable-gtk --enable-sdl \
         --enable-opengl --enable-virglrenderer \
         --enable-pa --enable-spice \
         --enable-slirp \

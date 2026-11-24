@@ -9,7 +9,10 @@ exec >/dev/console 2>&1
 echo
 echo "LIT SoC: entering QEMU from initramfs"
 echo "  home UUID: $LIT_HOME_UUID"
-echo "  VNC: $LIT_VNC_ADDR:$LIT_VNC_DISPLAY"
+echo "  display: SDL/KMSDRM on ${LIT_DRM_DEVICE:-/dev/dri/card0}"
+if [ "${LIT_VNC_FALLBACK:-0}" = 1 ]; then
+    echo "  VNC fallback: $LIT_VNC_ADDR:$LIT_VNC_DISPLAY"
+fi
 
 imgbase=
 mkdir -p /lit/home
@@ -44,8 +47,6 @@ set -- /usr/bin/qemu-system-x86_64 \
     -smp "$LIT_CPUS",sockets=1,cores="$LIT_CPUS",threads=1 \
     -m "$LIT_MEM" \
     -vga virtio \
-    -display none \
-    -vnc "$LIT_VNC_ADDR:$LIT_VNC_DISPLAY" \
     -device qemu-xhci \
     -device usb-tablet \
     -nic user,model=virtio-net-pci \
@@ -53,6 +54,22 @@ set -- /usr/bin/qemu-system-x86_64 \
     -monitor none \
     -serial stdio \
     -drive "file=$disk,if=virtio,format=qcow2"
+
+if [ -e "${LIT_DRM_DEVICE:-/dev/dri/card0}" ]; then
+    drm_dev=${LIT_DRM_DEVICE:-/dev/dri/card0}
+    drm_index=${drm_dev##*card}
+    export SDL_VIDEO_DRIVER=kmsdrm
+    export SDL_VIDEODRIVER=kmsdrm
+    export SDL_KMSDRM_DEVICE_INDEX="${drm_index:-0}"
+    export SDL_VIDEO_KMSDRM_DEVICE="$drm_dev"
+    export SDL_RENDER_DRIVER=software
+    set -- "$@" -display sdl,gl=off
+elif [ "${LIT_VNC_FALLBACK:-0}" = 1 ]; then
+    set -- "$@" -display none -vnc "$LIT_VNC_ADDR:$LIT_VNC_DISPLAY"
+else
+    echo "LIT SoC: no DRM device; set LIT_VNC_FALLBACK=1 for VNC" >&2
+    exit 1
+fi
 
 if [ ! -f "$disk" ] || [ "$(wc -c < "$disk" 2>/dev/null || echo 0)" -lt 1048576 ]; then
     set -- "$@" \

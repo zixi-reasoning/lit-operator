@@ -1,61 +1,61 @@
-# LIT SoC boot paths
+# LIT SoC direct boot
 
-This directory has two deliberately separate paths.
+The product path is: GRUB boots the host Linux kernel with a custom
+initramfs; the initramfs `pre-pivot` hook execs LIT QEMU before systemd
+pivots into Fedora.  **Fedora userspace never runs.**  The host kernel
+supplies hardware and buses; QEMU shows the guest on the physical
+display through SDL/KMSDRM.
 
-## 1. Parasitic QEMU (what the GRUB `LIT SoC` entry uses)
-
-GRUB boots the host Linux kernel plus a custom dracut initramfs.  The
-initramfs `pre-pivot` hook execs the LIT QEMU before systemd pivots into
-Fedora, so **no Fedora userspace runs**.  The host kernel supplies the
-hardware and buses; QEMU runs the LIT SoC with TCG.
-
-Build:
+## Build and install
 
 ```sh
 ./vm/baremetal/initramfs/build.sh
-# /boot/lit-initramfs-$(uname -r).img
 sudo ./vm/baremetal/install-grub.sh
 ```
 
-The installer backs up `/boot/grub2/grub.cfg`, writes
-`/etc/grub.d/40_lit_soc`, and regenerates GRUB.  Fedora remains the
-default entry; select `LIT SoC` at the menu.
+`build.sh` creates `/boot/lit-initramfs-$(uname -r).img` with:
 
-The hook mounts the btrfs `home` subvolume read-write so QEMU can use
-`img/ubuntu-26.04.1.qcow2` and the installer ISO.  It starts:
+- the LIT-built `qemu-system-x86_64`, all `ldd` libraries, SDL2/SDL3,
+  libinput, libdrm/gbm, xkb data, and `pc-bios`;
+- a dracut `pre-pivot` hook that mounts the btrfs `home` subvolume
+  read-write and execs QEMU.
 
-- `-vga virtio` (2D) with VNC on `0.0.0.0:1` (port 5901);
-- `-serial stdio` on the machine console;
-- the LIT `-cpu lit,linux-mode=on,group-exec=off` 12-vCPU shape;
-- guest RAM defaults to host `MemTotal` minus 1 GiB (26633 MiB on this
-  27.6 GiB host); override with `LIT_MEM=...` when building the
-  initramfs;
-- user-mode `virtio-net`.
+The GRUB entry uses the host kernel and that initramfs.  Fedora remains
+the default boot entry; select `LIT SoC` at the menu.  The installer
+backs up `/boot/grub2/grub.cfg`; if the hook fails, dracut falls through
+and boots Fedora.
 
-**Not boot-tested on this host yet.**  If the hook cannot find the
-images or QEMU exits, dracut falls through and boots Fedora.  VNC is
-unauthenticated and exposed on the LAN; use only on a trusted network.
+## Display
 
-## 2. True bare-metal multiboot2 stub
+QEMU runs with `-display sdl,gl=off` and:
 
-`lit.elf` is a real multiboot2 kernel: GRUB loads it directly, it enters
-long mode, prints on serial and VGA text, parses the multiboot2 memory
-map, and runs the LIT V/F graph for 10,000 cycles.
-
-```sh
-./vm/baremetal/build.sh
-# build/baremetal/lit.elf
+```text
+SDL_VIDEO_DRIVER=kmsdrm
+SDL_VIDEODRIVER=kmsdrm
+SDL_KMSDRM_DEVICE_INDEX=<card number>
+SDL_RENDER_DRIVER=software
 ```
 
-It has **no commodity x86 execution backend, no block/network driver,
-and no QEMU**.  It is a milestone, not a usable SoC.  The old stub
-`LIT SoC` GRUB entry has been replaced by the parasitic QEMU entry.
+so the guest framebuffer goes straight to the host DRM device
+(`/dev/dri/card0` by default, override with `LIT_DRM_DEVICE`).  This is
+the installer UI on the physical monitor, not VNC.  VNC is only an
+opt-in fallback when no DRM device exists:
 
-## Why not multiboot2 -> QEMU directly?
+```sh
+LIT_VNC_FALLBACK=1 ./vm/baremetal/initramfs/build.sh
+```
 
-`qemu-system-x86_64` is a Linux userspace ELF: it has an INTERP
-(`/lib64/ld-linux-x86-64.so.2`), glibc, pthreads, mmap, signals, and
-Linux syscalls.  Multiboot2 provides a 32-bit entry with no Linux ABI.
-Directly loading QEMU is impossible without porting QEMU/TCG into a
-bare-metal unikernel.  The initramfs hook is the thinnest path that can
-actually run the existing QEMU binary.
+## Shape
+
+- LIT `-cpu lit,linux-mode=on,group-exec=off,cluster-count=32`
+- 12 vCPU × 32 clusters
+- guest RAM = host `MemTotal` − 1 GiB (26633 MiB on this 27.6 GiB host);
+  override with `LIT_MEM=...`
+- `-vga virtio`, `-serial stdio`, virtio-net, xHCI USB tablet
+- qcow2/ISO from `img/`, reached through the host btrfs `home` subvolume
+
+**Not boot-tested on the host yet.**  Direct multiboot2 loading of QEMU
+is impossible: QEMU is a Linux userspace ELF with `INTERP`, glibc,
+pthreads, mmap, signals, and Linux syscalls; multiboot2 provides no
+Linux ABI.  The initramfs hook is the thinnest path that can run the
+existing QEMU binary.

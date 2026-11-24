@@ -142,15 +142,18 @@ LIT QEMU 带 VNC 后端（GTK/SDL 未编译）；`-L` 指向
   `vmlinuz-6.19.10-300.fc44.x86_64` + `/boot/lit-initramfs-*.img`
   （155 MiB dracut）。initramfs 的 `pre-pivot` hook 在 pivot 到 Fedora
   之前 exec LIT QEMU；宿主内核供硬件/总线，没有 Fedora 用户态。
-  QEMU 用 `-vga virtio` 2D、VNC `0.0.0.0:1`、`-serial stdio`、
+  QEMU 用 `-vga virtio` 2D、SDL/KMSDRM 直接画到物理显示器
+  （`-display sdl,gl=off`，不再默认 VNC）、`-serial stdio`、
   12 vCPU × 32 簇；guest RAM 默认 host `MemTotal` - 1 GiB（本机
   26633 MiB），`LIT_MEM` 可覆盖；home btrfs subvol 以 rw 挂载，使用 `img/` 里的
   qcow2/ISO。Fedora 仍是默认启动项；hook 失败会继续 pivot 回 Fedora。
-  **宿主重启路径尚未实测**，不能声称已启动。
-- **真裸金属 stub（已实测）**：`vm/baremetal/build.sh` 产出
-  multiboot2 `lit.elf`；GRUB ISO 启动后进 long mode，串口打印内存图和
-  `LIT: cycle=10000 distance=64`，然后 hlt。没有商品 x86 执行后端，
-  不是可用 SoC。早期 triple fault 是 CR4 没开 OSFXSR/OSXMMEXCPT；
-  已修。
-- 旧的 `LIT SoC` stub GRUB 项已被寄生 QEMU 项替换；stub 文件仍在
-  `build/baremetal/lit.elf`，入口备份在 `/etc/grub.d` 外。
+- QEMU 已用 `--enable-sdl` 重建；SDL/KMSDRM 在 vkms 虚拟卡上能
+  初始化（llvmpipe 线程起来），但物理显示器/宿主重启尚未实测。
+- **宿主重启路径尚未实测**，不能声称已启动。
+- **真裸金属 stub（已删除）**：曾用 multiboot2 `lit.elf` 在 GRUB ISO
+  里实测到 long mode、串口/VGA、内存图和 `LIT: cycle=10000 distance=64`；
+  没有商品 x86 后端，作为中间产物从产品树删除。早期 triple fault 是
+  CR4 没开 OSFXSR/OSXMMEXCPT，已修。
+- 旧的 `LIT SoC` stub GRUB 项和 `/boot/lit.elf` 已删除；当前 GRUB
+  项是宿主 kernel + initramfs 的 QEMU 路径。入口备份在
+  `/etc/grub.d` 外。

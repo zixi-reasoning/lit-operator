@@ -21,8 +21,10 @@ exceptions), `--enable-opengl`, `--enable-virglrenderer`, `--enable-pa`,
 `virtio-vga-gl` with host GPU rendering, HDA audio, SPICE clipboard/agent,
 and user-mode networking. `-display egl-headless` is paired with VNC.
 Host build packages on Fedora: `virglrenderer-devel`, `libepoxy-devel`,
-`pulseaudio-libs-devel`, `spice-protocol`, `spice-server-devel`, and
-`libslirp-devel`. GTK/SDL remain disabled, so the display is a VNC viewer.
+`pulseaudio-libs-devel`, `spice-protocol`, `spice-server-devel`,
+`libslirp-devel`, and `SDL2-devel`. SDL is enabled for the direct-boot
+SDL/KMSDRM display; GTK stays disabled. VNC remains available for the
+host-side VM script.
 BIOS/keymaps are found via `-L build/qemu-x86/pc-bios`.
 
 ## Usage
