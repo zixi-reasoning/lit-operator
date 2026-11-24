@@ -48,10 +48,44 @@ SDL/KMSDRM 把安装界面直接画到物理显示器。
 - 12 vCPU × 32 簇；guest RAM = host `MemTotal` − 1 GiB（本机 26633 MiB）。
 - `-vga virtio`（2D）+ `-display sdl,gl=off`，输出到 `/dev/dri/card0`，
   默认不走 VNC。
-- `img/` 只保留一个 **512 GiB** qcow2 和 Ubuntu 安装 ISO；磁盘未分区时
-  QEMU 从 ISO 启动安装器，装好后从 virtio 磁盘启动。
-- Fedora 仍是默认 GRUB 项；选 `LIT SoC` 进入。hook 找不到镜像、DRM
-  或 QEMU 退出时，dracut 继续 pivot 回 Fedora。
+- Fedora 仍是默认 GRUB 项；选 `LIT SoC` 进入二级菜单。hook 找不到
+  镜像、DRM 或 QEMU 退出时，dracut 继续 pivot 回 Fedora。
+
+### 放 ISO 和磁盘
+
+`img/` 只放两类文件，不写死系统：
+
+```text
+img/
+├─ *.iso         任意可引导 ISO；hook 取文件名排序后的第一个
+└─ litdisk.qcow2 可选，512 GiB 系统盘；没有时安装模式自动创建
+```
+
+把 ISO 下载/复制到 `img/` 即可，例如：
+
+```sh
+mkdir -p img
+# 浏览器下载后复制：
+cp ~/Downloads/ubuntu-26.04.1-desktop-amd64.iso img/
+# 或用你选的镜像站地址：
+curl -L -o img/ubuntu-26.04.1-desktop-amd64.iso '<ubuntu-mirror-url>'
+```
+
+要换系统/版本，直接替换或新增 `img/*.iso`；建议只留一个，避免
+“第一个”不是你想要的那个。磁盘文件固定建议叫 `litdisk.qcow2`，
+不要和 ISO 同名。
+
+GRUB 二级菜单只有两项：
+
+```text
+LIT SoC
+├─ Install from ISO in img/    # 强制从第一个 *.iso 启动安装器
+└─ Boot installed disk         # 从第一个 *.qcow2/*.img/*.raw 启动
+```
+
+安装项会在没有磁盘时创建 `litdisk.qcow2`（默认 512 GiB）；
+`lit.mode=install` / `lit.mode=disk` 通过内核命令行传给 initramfs
+hook，GRUB 本身不写死 ISO 路径或系统名。
 
 ```sh
 ./vm/baremetal/initramfs/build.sh

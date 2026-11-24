@@ -1,22 +1,42 @@
 #!/bin/sh
 # Template for /etc/grub.d/40_lit_soc; install-grub.sh fills the kernel
-# version and filesystem UUID.  The entry boots the host kernel plus the
-# LIT initramfs, which execs QEMU before pivoting into Fedora.
+# version and filesystem UUID.  This is a plain two-entry submenu; the
+# initramfs hook auto-detects the first *.iso and *.qcow2 in img/.
 exec tail -n +3 "$0"
 
-menuentry 'LIT SoC' --class lit --class os {
-    insmod search_fs_file
-    insmod linux
-    search --no-floppy --file --set=root /vmlinuz-@KVER@
-    if [ -f /vmlinuz-@KVER@ ]; then
-        set litk=/vmlinuz-@KVER@
-        set liti=/lit-initramfs-@KVER@.img
-    else
-        search --no-floppy --file --set=root /boot/vmlinuz-@KVER@
-        set litk=/boot/vmlinuz-@KVER@
-        set liti=/boot/lit-initramfs-@KVER@.img
-    fi
-    linux $litk root=UUID=@UUID@ rootflags=subvol=root ro rootfstype=btrfs \
-        rd.driver.pre=btrfs rd.neednet=1 ip=dhcp console=tty0 console=ttyS0
-    initrd $liti
+insmod search_fs_file
+insmod linux
+
+submenu 'LIT SoC' {
+    menuentry 'Install from ISO in img/' {
+        search --no-floppy --file --set=root /vmlinuz-@KVER@
+        if [ -f /vmlinuz-@KVER@ ]; then
+            set litk=/vmlinuz-@KVER@
+            set liti=/lit-initramfs-@KVER@.img
+        else
+            search --no-floppy --file --set=root /boot/vmlinuz-@KVER@
+            set litk=/boot/vmlinuz-@KVER@
+            set liti=/boot/lit-initramfs-@KVER@.img
+        fi
+        linux $litk root=UUID=@UUID@ rootflags=subvol=root ro rootfstype=btrfs \
+            rd.driver.pre=btrfs rd.neednet=1 ip=dhcp console=tty0 console=ttyS0 \
+            lit.mode=install
+        initrd $liti
+    }
+
+    menuentry 'Boot installed disk' {
+        search --no-floppy --file --set=root /vmlinuz-@KVER@
+        if [ -f /vmlinuz-@KVER@ ]; then
+            set litk=/vmlinuz-@KVER@
+            set liti=/lit-initramfs-@KVER@.img
+        else
+            search --no-floppy --file --set=root /boot/vmlinuz-@KVER@
+            set litk=/boot/vmlinuz-@KVER@
+            set liti=/boot/lit-initramfs-@KVER@.img
+        fi
+        linux $litk root=UUID=@UUID@ rootflags=subvol=root ro rootfstype=btrfs \
+            rd.driver.pre=btrfs rd.neednet=1 ip=dhcp console=tty0 console=ttyS0 \
+            lit.mode=disk
+        initrd $liti
+    }
 }

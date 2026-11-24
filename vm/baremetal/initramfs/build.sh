@@ -45,8 +45,7 @@ sudo env \
     LIT_BIOS="$bios" \
     LIT_IMG_DIR="$imgdir" \
     LIT_HOME_UUID="$home_uuid" \
-    LIT_DISK="$imgdir/ubuntu-26.04.1.qcow2" \
-    LIT_ISO="$imgdir/ubuntu-26.04.1-desktop-amd64.iso" \
+    LIT_DISK_SIZE="${LIT_DISK_SIZE:-512G}" \
     LIT_CPUS="${LIT_CPUS:-12}" \
     LIT_MEM="${LIT_MEM:-$default_mem}" \
     LIT_CLUSTERS="${LIT_CLUSTERS:-32}" \

@@ -13,9 +13,12 @@ depends() {
 install() {
     local qemu=${LIT_QEMU:?LIT_QEMU is not set}
     local bios=${LIT_BIOS:?LIT_BIOS is not set}
+    local qemu_img
     local lib
 
+    qemu_img=$(dirname "$qemu")/qemu-img
     inst "$qemu" /usr/bin/qemu-system-x86_64
+    [ -x "$qemu_img" ] && inst "$qemu_img" /usr/bin/qemu-img
     while read -r lib; do
         [ -n "$lib" ] && [ -e "$lib" ] && inst "$lib"
     done < <(ldd "$qemu" | awk '/=>/ {print $3} /ld-linux/ {print $1}')
@@ -48,6 +51,7 @@ install() {
         /usr/lib64/libdrm.so.2 /usr/lib64/libgbm.so.1 \
         /usr/lib64/libxkbcommon.so.0 /usr/lib64/libdisplay-info.so.3 \
         /usr/lib64/libwacom.so.9
+    [ -x "$qemu_img" ] && copy_ldd "$qemu_img"
     cp -a /usr/share/X11/xkb "$initdir/usr/share/X11/" 2>/dev/null || true
     cp -a /usr/share/libinput "$initdir/usr/share/" 2>/dev/null || true
 
@@ -57,8 +61,7 @@ install() {
     cat > "$initdir/etc/lit-qemu.env" <<EOF
 LIT_IMG_DIR=$LIT_IMG_DIR
 LIT_HOME_UUID=$LIT_HOME_UUID
-LIT_DISK=$LIT_DISK
-LIT_ISO=$LIT_ISO
+LIT_DISK_SIZE=$LIT_DISK_SIZE
 LIT_CPUS=$LIT_CPUS
 LIT_MEM=$LIT_MEM
 LIT_CLUSTERS=$LIT_CLUSTERS

@@ -17,12 +17,11 @@ configures (if needed) and runs ninja.
 
 QEMU is built with `--disable-plugins` (required for hidden-cluster
 exceptions), `--enable-opengl`, `--enable-virglrenderer`, `--enable-pa`,
-`--enable-spice`, and `--enable-slirp`.  Host build packages on Fedora:
-`virglrenderer-devel`, `libepoxy-devel`, `pulseaudio-libs-devel`,
-`spice-protocol`, `spice-server-devel`, `libslirp-devel`, and
-`SDL2-devel`.  SDL is enabled for the direct-boot SDL/KMSDRM display;
-GTK stays disabled.  The direct LIT boot path uses no VNC.  BIOS/keymaps
-are found via `-L build/qemu-x86/pc-bios`.
+`--enable-slirp`, and `--disable-spice --disable-vnc`.  Host build
+packages on Fedora: `virglrenderer-devel`, `libepoxy-devel`,
+`pulseaudio-libs-devel`, `libslirp-devel`, and `SDL2-devel`.  SDL is
+enabled for the direct-boot SDL/KMSDRM display; GTK stays disabled.
+BIOS/keymaps are found via `-L build/qemu-x86/pc-bios`.
 
 ## Usage
 

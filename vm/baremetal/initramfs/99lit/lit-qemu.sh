@@ -6,8 +6,15 @@
 exec >/dev/console 2>&1
 . /etc/lit-qemu.env
 
+mode=auto
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        lit.mode=*) mode=${arg#lit.mode=} ;;
+    esac
+done
+
 echo
-echo "LIT SoC: entering QEMU from initramfs"
+echo "LIT SoC: entering QEMU from initramfs (mode=$mode)"
 echo "  home UUID: $LIT_HOME_UUID"
 echo "  display: SDL/KMSDRM on ${LIT_DRM_DEVICE:-/dev/dri/card0}"
 
@@ -30,8 +37,48 @@ if [ -z "$imgbase" ]; then
     exit 1
 fi
 
-disk="$imgbase/$(basename "$LIT_DISK")"
-iso="$imgbase/$(basename "$LIT_ISO")"
+disk=
+for f in "$imgbase"/*.qcow2 "$imgbase"/*.img "$imgbase"/*.raw; do
+    [ -f "$f" ] || continue
+    disk=$f
+    break
+done
+
+iso=
+for f in "$imgbase"/*.iso; do
+    [ -f "$f" ] || continue
+    iso=$f
+    break
+done
+
+install=0
+case "$mode" in
+    install) install=1 ;;
+    disk)
+        [ -n "$disk" ] || {
+            echo "LIT SoC: no disk image in $imgbase" >&2
+            exit 1
+        }
+        ;;
+    auto|*)
+        [ -n "$disk" ] || install=1
+        ;;
+esac
+
+if [ "$install" = 1 ]; then
+    [ -n "$iso" ] || {
+        echo "LIT SoC: no *.iso in $imgbase; falling through to Fedora" >&2
+        exit 1
+    }
+    if [ -z "$disk" ]; then
+        disk="$imgbase/litdisk.qcow2"
+        echo "LIT SoC: creating $disk (${LIT_DISK_SIZE:-512G})"
+        /usr/bin/qemu-img create -f qcow2 "$disk" "${LIT_DISK_SIZE:-512G}" ||
+            exit 1
+    fi
+fi
+
+[ -n "$disk" ] || exit 1
 
 set -- /usr/bin/qemu-system-x86_64 \
     -L /usr/share/qemu/pc-bios \
@@ -63,11 +110,12 @@ export SDL_VIDEO_KMSDRM_DEVICE="$drm_dev"
 export SDL_RENDER_DRIVER=software
 set -- "$@" -display sdl,gl=off
 
-if [ ! -f "$disk" ] || [ "$(wc -c < "$disk" 2>/dev/null || echo 0)" -lt 1048576 ]; then
+if [ "$install" = 1 ]; then
     set -- "$@" -cdrom "$iso" -boot order=d -no-reboot
 else
     set -- "$@" -boot order=c
 fi
 
-echo "LIT SoC: QEMU disk=$disk"
+echo "LIT SoC: disk=$disk"
+[ "$install" = 1 ] && echo "LIT SoC: ISO=$iso (installer)"
 exec "$@"

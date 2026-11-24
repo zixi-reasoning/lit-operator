@@ -88,15 +88,19 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
   依赖 `/lib64/ld-linux-x86-64.so.2` 的 Linux 用户态 ELF，multiboot2
   没有 Linux ABI，不能直接加载；真“multiboot2 直接 QEMU”需要 QEMU
   unikernel 移植。
-- **寄生路径（已安装 GRUB 入口）**：GRUB 加载宿主
+- **寄生路径（已安装 GRUB 二级菜单）**：`LIT SoC` 下有
+  `Install from ISO in img/` 和 `Boot installed disk`；GRUB 加载宿主
   `vmlinuz-6.19.10-300.fc44.x86_64` + `/boot/lit-initramfs-*.img`
-  （155 MiB dracut）。initramfs 的 `pre-pivot` hook 在 pivot 到 Fedora
-  之前 exec LIT QEMU；宿主内核供硬件/总线，没有 Fedora 用户态。
-  QEMU 用 `-vga virtio` 2D、SDL/KMSDRM 直接画到物理显示器
-  （`-display sdl,gl=off`，不再默认 VNC）、`-serial stdio`、
-  12 vCPU × 32 簇；guest RAM 默认 host `MemTotal` - 1 GiB（本机
-  26633 MiB），`LIT_MEM` 可覆盖；home btrfs subvol 以 rw 挂载，使用 `img/` 里的
-  qcow2/ISO。Fedora 仍是默认启动项；hook 失败会继续 pivot 回 Fedora。
+  （155 MiB dracut），命令行带 `lit.mode=install|disk`。initramfs 的
+  `pre-pivot` hook 在 pivot 到 Fedora 之前 exec LIT QEMU；宿主内核供
+  硬件/总线，没有 Fedora 用户态。QEMU 用 `-vga virtio` 2D、SDL/KMSDRM
+  直接画到物理显示器（`-display sdl,gl=off`，VNC/SPICE 后端已关闭）、
+  `-serial stdio`、12 vCPU × 32 簇；guest RAM 默认 host `MemTotal` - 1 GiB
+  （本机 26633 MiB），`LIT_MEM` 可覆盖。
+- hook 自动搜索 `img/*.iso` 和 `img/*.qcow2|*.img|*.raw`，不写死系统；
+  `/usr/bin/qemu-img` 也在 initramfs 里，安装模式在无盘时创建
+  `img/litdisk.qcow2`（512 GiB）。home btrfs subvol 以 rw 挂载。
+  Fedora 仍是默认启动项；hook 失败会继续 pivot 回 Fedora。
 - QEMU 已用 `--enable-sdl` 重建；SDL/KMSDRM 在 vkms 虚拟卡上能
   初始化（llvmpipe 线程起来），但物理显示器/宿主重启尚未实测。
 - **宿主重启路径尚未实测**，不能声称已启动。

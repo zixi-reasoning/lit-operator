@@ -73,11 +73,12 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 
 ## 5. 镜像目录与直接启动
 
-- `img/` 只保留一个 **512 GiB** qcow2 和 Ubuntu 安装 ISO；不再保留
-  `vmlinuz`、`initrd`、EFI/pflash 日志、TPM state、virtiofs share 或
-  socket 等中间产物。
+- `img/` 只保留一个 **512 GiB** `litdisk.qcow2` 和任意 `*.iso` 安装镜像；
+  不再保留 `vmlinuz`、`initrd`、EFI/pflash 日志、TPM state、virtiofs
+  share 或 socket 等中间产物。
 - VNC 宿主 VM 路径已删除（`vm/ubuntu-vnc.sh` 不再存在）。主线是
   `vm/baremetal/` 的 GRUB `LIT SoC`：宿主 kernel + initramfs 在 pivot
   前 exec QEMU，SDL/KMSDRM 直接显示到物理屏幕。
 - guest RAM 默认 host `MemTotal` - 1 GiB（本机 26633 MiB）；home btrfs
-  subvol 以 rw 挂载，QEMU 使用 `img/` 里的 512 GiB 盘和 ISO。
+  subvol 以 rw 挂载。GRUB 二级菜单选安装或已装盘；hook 自动找第一个
+  `img/*.iso` / `img/*.qcow2`，安装模式无盘时创建 `litdisk.qcow2`（512 GiB）。

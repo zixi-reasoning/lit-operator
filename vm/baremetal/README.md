@@ -25,6 +25,32 @@ the default boot entry; select `LIT SoC` at the menu.  The installer
 backs up `/boot/grub2/grub.cfg`; if the hook fails, dracut falls through
 and boots Fedora.
 
+The host kernel and initramfs entry is a two-item GRUB submenu:
+
+```text
+LIT SoC
+├─ Install from ISO in img/
+└─ Boot installed disk
+```
+
+`lit.mode=install` or `lit.mode=disk` is passed on the kernel command
+line.  The hook auto-detects the first `img/*.iso` and the first
+`img/*.qcow2`/`*.img`/`*.raw`; no ISO name or OS name is hardcoded.
+
+## Images
+
+Put any bootable ISO in `img/`; replace it to switch systems:
+
+```sh
+mkdir -p img
+cp ~/Downloads/ubuntu-26.04.1-desktop-amd64.iso img/
+# or: curl -L -o img/ubuntu.iso '<mirror-url>'
+```
+
+- `img/*.iso` — first one wins; keep one to avoid ambiguity.
+- `img/litdisk.qcow2` — 512 GiB system disk.  Install mode creates it
+  if missing; do not give it the same name as the ISO.
+
 ## Display
 
 QEMU runs with `-display sdl,gl=off` and:
@@ -49,7 +75,7 @@ DRM device exists, the hook exits and dracut falls through to Fedora.
   override with `LIT_MEM=...`
 - `-vga virtio`, `-serial stdio`, virtio-net, xHCI USB tablet
 - qcow2/ISO from `img/`, reached through the host btrfs `home` subvolume;
-  `img/` keeps exactly one 512 GiB qcow2 and the installer ISO
+  `img/litdisk.qcow2` is the 512 GiB target, `img/*.iso` is the installer
 
 **Not boot-tested on the host yet.**  Direct multiboot2 loading of QEMU
 is impossible: QEMU is a Linux userspace ELF with `INTERP`, glibc,
