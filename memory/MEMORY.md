@@ -20,7 +20,7 @@
   （v10.2.4，gitignored，不 vendor），胶水在 `vm/qemu-x86/`。
   不手写商品指令解码器。
 - **UMA = 8 GiB die 颗粒**；产品基线 8 GiB，更大系统叠 N 颗。
-- 本机规划：8 GiB UMA、256 GB 盘、虚拟 2.4 GHz。
+- 本机规划：8 GiB UMA、512 GB 盘、虚拟 2.4 GHz。
 
 ## 因果链
 
@@ -39,7 +39,7 @@
 ## 阅读顺序
 
 1. [设计](design.md) — `S=(X,F)`、`T=(S,d)`、图、广播、汉明、三步循环。
-2. [状态](status.md) — 当前树、已观察证据、未完成项、Ubuntu VNC VM。
+2. [状态](status.md) — 当前树、已观察证据、未完成项、GRUB 直启 QEMU。
 3. [硬件](hardware.md) — 物理机、32/12 规划、带宽诚实口径。
 4. [历史](history.md) — A64/QEMU-A64/自研 JIT 的因果；为什么只剩今天这套。
 

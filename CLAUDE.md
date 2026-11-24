@@ -21,7 +21,6 @@ LIT is a discrete iteration system `S = (X, F)`, `T = (S, d)`, `A(t+1) = F(A(t))
 ./sw/clean.sh          # remove build/sw and lib/ only
 ./vm/baremetal/initramfs/build.sh # /boot/lit-initramfs-$(uname -r).img (direct LIT boot)
 ./vm/qemu-x86/build.sh # copy glue + apply lit-x86.patch + build external QEMU
-./vm/ubuntu-vnc.sh     # LIT q35 Ubuntu desktop VM (experimental), VNC + viewer
 ```
 
 Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86 glue is built separately against the external source tree under `build/qemu-x86/` (gitignored); a full QEMU build is not part of `sw/build.sh`. The integration is one patch, `vm/qemu-x86/lit-x86.patch`; `apply.sh` copies the glue into the external tree and applies it idempotently.
@@ -31,10 +30,10 @@ Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86
 - The original layer builds with `./sw/build.sh`; the product tree has no test/probe tree, no `dev/`, and no intermediate binaries.
 - **Observed QEMU x86 prototype (2026-11-24):** `-cpu lit` ran a 32-bit multiboot guest with 32 cluster `X86CPU` states; after 200 cycles cluster `%eax` values were `0x1043..0x1062`, `d=2`, and a RAM store worked. The debug probes that produced this output were removed afterwards; the evidence is recorded in `memory/status.md`, not shipped as a test.
 - **Direct LIT boot (2026-11-24):** the host GRUB entry `LIT SoC` points at the kernel + dracut initramfs path; Fedora remains the default. The initramfs builds and contains QEMU/libs/pc-bios/SDL/KMSDRM, but the host reboot path is **not boot-tested** yet. The multiboot2 graph-only stub was observed with a GRUB ISO and then removed as an intermediate artifact; it had no x86 backend.
-- Linux is the user's decision and is being observed manually by the user. Do not claim a Linux, Ubuntu, or desktop boot. `vm/ubuntu-vnc.sh` runs `-M q35 -cpu lit,linux-mode=on` on the LIT QEMU with VNC; it is experimental and does not by itself prove a boot.
+- Linux is the user's decision and is being observed manually by the user. Do not claim a Linux, Ubuntu, or desktop boot. The direct `LIT SoC` GRUB entry is experimental and does not by itself prove a boot.
 - Direction: `LITX86CPU` QOM subtype of `X86CPU`; full `X86CPU` hidden cluster states so helpers/TLBs are valid; one shared LIT PC per vCPU; broadcast one QEMU-translated TB to all clusters; commit the LIT graph each cycle. QOM `cluster-count`/`linux-mode`, the `lit-soc` machine, group port I/O, group MMIO (APIC/IPI and devices), and hidden exception containment are implemented. Still missing: any observed Linux boot.
 - **Reference host (measured 2026-11-24):** AMD Ryzen AI 9 HX 370 (Zen 5), 12 cores / 24 threads, 5.158 GHz max, AVX-512 + VPOPCNTDQ/BF16, 2×16 GB DDR5-5600 (~89.6 GB/s theoretical), 1 TB NVMe.
-- **Best bare-metal capacity plan for this host:** `cluster_count = 32` per vCPU, `vcpu_count = 12`, 8 GiB UMA, 256 GB disk, LIT virtual clock 2.4 GHz. The 2^8 B/cycle × 2.4 GHz = 614.4 GB/s figure is a silicon/virtual peak; physical DDR5 is ~89.6 GB/s, so memory-heavy guests are DRAM-bound. See `docs/cn/x86-soc.md` section 9.
+- **Best direct-boot plan for this host:** `cluster_count = 32` per vCPU, `vcpu_count = 12`, 8 GiB UMA, **512 GB** guest disk, LIT virtual clock 2.4 GHz; the direct initramfs path gives the guest host RAM minus 1 GiB (26633 MiB). The 2^8 B/cycle × 2.4 GHz = 614.4 GB/s figure is a silicon/virtual peak; physical DDR5 is ~89.6 GB/s, so memory-heavy guests are DRAM-bound. See `docs/cn/x86-soc.md` section 9.
 
 ## Architecture invariants
 
@@ -74,7 +73,6 @@ Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86
 | `sw/build.sh`, `sw/clean.sh` | C11 library build and clean |
 | `vm/baremetal/` | dracut initramfs that execs LIT QEMU before pivot, SDL/KMSDRM display, GRUB entry + installer |
 | `vm/qemu-x86/` | QEMU x86 glue, one `lit-x86.patch`, idempotent `apply.sh`, and `build.sh` |
-| `vm/ubuntu-vnc.sh` | LIT q35 Ubuntu desktop VM (experimental), `-cpu lit,linux-mode=on,group-exec=off`, SeaBIOS + direct `-kernel/-initrd`, VNC :1 + local viewer |
 | `build/qemu-x86/`, `build/qemu-x86-build/` | external QEMU v10.2.4 source and build (gitignored) |
 | `memory/` | causal memory: `MEMORY.md`, `design.md`, `status.md`, `hardware.md`, `history.md` |
 | `docs/cn/x86-soc.md`, `docs/en/x86-soc.md` | LIT SoC nested architecture, three claims, QEMU x86 registration |

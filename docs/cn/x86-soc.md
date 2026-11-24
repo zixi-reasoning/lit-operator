@@ -276,7 +276,7 @@ AVX-512（含 VPOPCNTDQ/BF16），2×16 GB DDR5-5600（理论 89.6 GB/s），
 | `vcpu_count` | **12** | 12 物理核，一个重 vCPU 一核；另外 12 个 SMT 兄弟留给 VMM/IO |
 | 总计算簇 | **384** | 12 × 32 |
 | UMA | **8 GiB** | 8 GiB die 颗粒；8 GiB / 12 = 682.67 MiB/vCPU |
-| 磁盘 | **256 GB** | 1 TB NVMe 划出，余量给镜像/快照 |
+| 磁盘 | **512 GB** | 1 TB NVMe 划出，余量给镜像/快照 |
 | LIT 虚拟主频 | **2.4 GHz** | 产品目标；宿主实际全核频率另算 |
 
 带宽诚实口径：
@@ -296,5 +296,5 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 GRUB 直启规划：黑白菜单显示 **LIT**（`terminal_output console`，
 `menu_color_normal=white/black`，`menu_color_highlight=black/white`）；
 GRUB 用 multiboot2 加载 `lit.elf` 裸金属 VMM，VMM 取 E820/ACPI，
-初始化 12 vCPU、8 GiB UMA、256 GB NVMe 分区，再引导 guest。Linux 由
+初始化 12 vCPU、8 GiB UMA、512 GB NVMe 分区，再引导 guest。Linux 由
 用户决定，当前只是规划。

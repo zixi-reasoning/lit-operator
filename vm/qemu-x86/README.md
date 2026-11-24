@@ -17,15 +17,12 @@ configures (if needed) and runs ninja.
 
 QEMU is built with `--disable-plugins` (required for hidden-cluster
 exceptions), `--enable-opengl`, `--enable-virglrenderer`, `--enable-pa`,
-`--enable-spice`, and `--enable-slirp` so the Ubuntu VM can use
-`virtio-vga-gl` with host GPU rendering, HDA audio, SPICE clipboard/agent,
-and user-mode networking. `-display egl-headless` is paired with VNC.
-Host build packages on Fedora: `virglrenderer-devel`, `libepoxy-devel`,
-`pulseaudio-libs-devel`, `spice-protocol`, `spice-server-devel`,
-`libslirp-devel`, and `SDL2-devel`. SDL is enabled for the direct-boot
-SDL/KMSDRM display; GTK stays disabled. VNC remains available for the
-host-side VM script.
-BIOS/keymaps are found via `-L build/qemu-x86/pc-bios`.
+`--enable-spice`, and `--enable-slirp`.  Host build packages on Fedora:
+`virglrenderer-devel`, `libepoxy-devel`, `pulseaudio-libs-devel`,
+`spice-protocol`, `spice-server-devel`, `libslirp-devel`, and
+`SDL2-devel`.  SDL is enabled for the direct-boot SDL/KMSDRM display;
+GTK stays disabled.  The direct LIT boot path uses no VNC.  BIOS/keymaps
+are found via `-L build/qemu-x86/pc-bios`.
 
 ## Usage
 

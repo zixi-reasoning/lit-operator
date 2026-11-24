@@ -38,12 +38,8 @@ SDL_RENDER_DRIVER=software
 
 so the guest framebuffer goes straight to the host DRM device
 (`/dev/dri/card0` by default, override with `LIT_DRM_DEVICE`).  This is
-the installer UI on the physical monitor, not VNC.  VNC is only an
-opt-in fallback when no DRM device exists:
-
-```sh
-LIT_VNC_FALLBACK=1 ./vm/baremetal/initramfs/build.sh
-```
+the installer UI on the physical monitor.  There is no VNC path; if no
+DRM device exists, the hook exits and dracut falls through to Fedora.
 
 ## Shape
 
@@ -52,7 +48,8 @@ LIT_VNC_FALLBACK=1 ./vm/baremetal/initramfs/build.sh
 - guest RAM = host `MemTotal` − 1 GiB (26633 MiB on this 27.6 GiB host);
   override with `LIT_MEM=...`
 - `-vga virtio`, `-serial stdio`, virtio-net, xHCI USB tablet
-- qcow2/ISO from `img/`, reached through the host btrfs `home` subvolume
+- qcow2/ISO from `img/`, reached through the host btrfs `home` subvolume;
+  `img/` keeps exactly one 512 GiB qcow2 and the installer ISO
 
 **Not boot-tested on the host yet.**  Direct multiboot2 loading of QEMU
 is impossible: QEMU is a Linux userspace ELF with `INTERP`, glibc,

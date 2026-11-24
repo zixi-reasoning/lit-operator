@@ -11,7 +11,7 @@ vm/qemu-x86/               QEMU x86 胶水（QOM 子类、组 I/O、异常约束
 vm/qemu-x86/lit-x86.patch  8 个 QEMU 核心文件的统一补丁
 vm/qemu-x86/apply.sh       复制胶水 + 幂等应用补丁
 vm/qemu-x86/build.sh       外部 QEMU + LIT 胶水构建
-vm/ubuntu-vnc.sh           LIT q35 Ubuntu 桌面 VM（实验性，VNC + 本地查看器）
+vm/baremetal/              GRUB 直启：kernel + initramfs exec LIT QEMU（SDL/KMSDRM）
 docs/cn|x86-soc.md         当前架构说明（中/英镜像）
 memory/                    这本因果记忆
 ```
@@ -19,13 +19,14 @@ memory/                    这本因果记忆
 - QEMU 外部源在 `build/qemu-x86/`（v10.2.4），构建目录
   `build/qemu-x86-build/`；两者 gitignored，不 vendor。
 - 产品树不再有 `dev/`、测试 guest、探针、`lib/` 构建产物。
-- `img/` 是宿主自己的 ISO/磁盘目录，gitignored。
+- `img/` 只保留一个 512 GiB qcow2 + Ubuntu ISO；gitignored。
 
 ## 2. 构建
 
 ```sh
 ./sw/build.sh
 ./vm/qemu-x86/build.sh
+./vm/baremetal/initramfs/build.sh
 ```
 
 `build.sh` 会调用 `apply.sh`：把 `include/lit_original.h`、
@@ -33,8 +34,8 @@ memory/                    这本因果记忆
 再用 `git apply` 打 `lit-x86.patch`。补丁已应用时 `apply.sh` 静默通过
 （幂等）；树不干净时明确报错。
 
-QEMU 配置带 `--disable-plugins`（隐藏簇异常的必需项）；VNC 已启用，
-供 LIT q35 的 Ubuntu 桌面 VM 使用（GTK/SDL 仍关闭，显示走 VNC 查看器）。
+QEMU 配置带 `--disable-plugins`（隐藏簇异常的必需项）；SDL 已启用，
+供直接启动的 SDL/KMSDRM 物理显示使用（GTK 关闭，不再走 VNC）。
 
 ## 3. 已观察（2026-11-24，探针已移除）
 
@@ -74,63 +75,12 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
 - APIC MMIO/IPI 组语义和 MMIO 设备组过滤已完成（见上）；剩下的是把
   这些语义放进一次真实的 Linux 启动里验证，而不是再改组过滤本身。
 
-## 5. Ubuntu 桌面 VM（LIT q35，实验性）
+## 5. VNC 宿主 VM（已删除）
 
-`vm/ubuntu-vnc.sh` 用**本仓库构建的 LIT QEMU**：
-
-```text
--machine q35 -accel tcg
--cpu lit,linux-mode=on,group-exec=off,cluster-count=32 -smp 4 -m 8192
-```
-
-- `group-exec=off`：簇仍存在、vCPU 整体监督，但标量 Linux 代码只跑
-  leader；原生 LIT guest 默认 `group-exec=on` 全簇跑。Linux 在
-  `group-exec=on` 下会因共享栈/内核内存被隐藏簇写坏而三连故障复位
-  （GRUB 循环）。
-- 用户已观察到 Ubuntu **图形安装器**（`group-exec=off`，4×32/8 GiB）。
-
-- 默认 12 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，4 是轻载档）、
-  8 GiB、256 GB qcow2。
-- 安装阶段用**纯 QEMU 傻瓜调用**：默认 SeaBIOS + direct kernel
-  （`-kernel img/ubuntu-26.04.1-vmlinuz -initrd ... -append
-  "console=ttyS0 console=tty0" -cdrom ISO`），安装盘
-  `-drive if=virtio`，显示 `-device virtio-vga-gl,blob=on -display
-  egl-headless`（virgl 3D + blob/host-visible，宿主 GPU 渲染）。
-- 之前 `-vga std` + 只有 `console=ttyS0` 时串口登录正常但 VNC 黑屏；
-  virtio-gpu + `console=tty0` 验证到 `virtio_gpu`/`fb0`/fbcon。
-- virgl 已观察：QEMU 以 `--enable-opengl --enable-virglrenderer` 重建，
-  1 vCPU/4 簇短测的 guest 日志为
-  `[drm] features: +virgl +edid +resource_blob +host_visible`、
-  `+context_init`、cap set id 2 v2；`virtio-vga-gl` 与
-  `egl-headless` + VNC 同时启动无报错。
-- **现代服务已接线并在 2 vCPU/4 簇短测中到 `ubuntu login:`**：
-  xHCI + USB tablet（guest 认到 QEMU USB Tablet）、virtio-net
-  （`enp0s1`，hostfwd 127.0.0.1:2222→22）、virtio-rng、virtio-balloon、
-  Intel HDA 音频（QEMU 侧 pa/PipeWire，guest 音频输出未单独验证）、
-  TPM 2.0（ACPI TPM2 + `tpm_crb`，swtpm）、virtiofs（guest
-  `discovered new tag: hostshare`，共享目录 `img/share`）、SPICE
-  （5930，含 `com.redhat.spice.0`/vdagent 通道）、QMP
-  `img/qmp.sock`、i6300esb watchdog。guest 侧还需装
-  `qemu-guest-agent`、`spice-vdagent`；共享目录用
-  `sudo mount -t virtiofs hostshare /mnt`。
-- **IOMMU 默认关闭**：`IOMMU=1` 的 1 vCPU/2 簇/1 GiB 短测里 DMAR
-  初始化成功，但随后 `Initramfs unpacking failed: write error` 并
-  `No working init found` panic；默认 `IOMMU=0`，选项保留。
-- **UEFI/GRUB 可选**：`UEFI=1` 走 OVMF pflash，`SECURE_BOOT=1` 再加
-  SMM/Secure Boot；默认仍 SeaBIOS + direct kernel。UEFI/Secure Boot
-  路径已接线但未做完整启动验证。
-- 宿主构建依赖（Fedora）：`virglrenderer-devel`、`libepoxy-devel`、
-  `pulseaudio-libs-devel`、`spice-protocol`、`spice-server-devel`、
-  `libslirp-devel`；`/dev/dri/renderD128` 提供渲染节点。
-- 默认 VNC `127.0.0.1:1`（端口 5901），有显示器时自动开本地
-  `vncviewer` 窗口；`DISPLAY_MODE=vnc|none` 可关窗口。
-- 内核日志写 `img/kernel-serial.log`。
-- 第一次运行创建 `img/ubuntu-26.04.1.qcow2` 并启动安装器；`-no-reboot`
-  让装完的 QEMU 退出，下一次按 virtio 磁盘启动；`--install` 强制再装。
-- **Linux 启动由用户手工观察，当前不声称已启动。**
-
-LIT QEMU 带 VNC 后端（GTK/SDL 未编译）；`-L` 指向
-`build/qemu-x86/pc-bios` 以找到 SeaBIOS/keymap。
+- `vm/ubuntu-vnc.sh` 和 VNC/SPICE 宿主 VM 路径已删除；`img/` 不再保留
+  `vmlinuz`、`initrd`、EFI/pflash 日志、TPM state、virtiofs share 或 socket。
+- 现在唯一主线是第 6 节的 GRUB `LIT SoC`：宿主 kernel + initramfs 在
+  pivot 前 exec QEMU，SDL/KMSDRM 直接显示到物理屏幕。
 
 ## 6. 裸机 / 寄生启动（2026-11-24）
 

@@ -47,14 +47,9 @@ sudo env \
     LIT_HOME_UUID="$home_uuid" \
     LIT_DISK="$imgdir/ubuntu-26.04.1.qcow2" \
     LIT_ISO="$imgdir/ubuntu-26.04.1-desktop-amd64.iso" \
-    LIT_VMLINUZ="$imgdir/ubuntu-26.04.1-vmlinuz" \
-    LIT_INITRD="$imgdir/ubuntu-26.04.1-initrd" \
     LIT_CPUS="${LIT_CPUS:-12}" \
     LIT_MEM="${LIT_MEM:-$default_mem}" \
     LIT_CLUSTERS="${LIT_CLUSTERS:-32}" \
-    LIT_VNC_ADDR="${LIT_VNC_ADDR:-0.0.0.0}" \
-    LIT_VNC_DISPLAY="${LIT_VNC_DISPLAY:-1}" \
-    LIT_VNC_FALLBACK="${LIT_VNC_FALLBACK:-0}" \
     LIT_DRM_DEVICE="${LIT_DRM_DEVICE:-/dev/dri/card0}" \
     dracut --force --add "lit network" --add-drivers "nvme btrfs" \
         --kver "$kver" "$out"

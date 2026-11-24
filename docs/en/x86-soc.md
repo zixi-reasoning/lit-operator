@@ -310,7 +310,7 @@ Measured host: AMD Ryzen AI 9 HX 370 (Zen 5), 12 cores / 24 threads, max
 | `vcpu_count` | **12** | 12 physical cores, one heavy vCPU per core; the other 12 SMT siblings serve VMM/IO |
 | Total clusters | **384** | 12 × 32 |
 | UMA | **8 GiB** | 8 GiB die granule; 8 GiB / 12 = 682.67 MiB per vCPU |
-| Disk | **256 GB** | carved from the 1 TB NVMe; remainder for images/snapshots |
+| Disk | **512 GB** | carved from the 1 TB NVMe; remainder for images/snapshots |
 | LIT virtual clock | **2.4 GHz** | product target; host all-core frequency is separate |
 
 Honest bandwidth:
@@ -332,5 +332,5 @@ GRUB direct boot plan: a black-and-white menu showing **LIT**
 (`terminal_output console`, `menu_color_normal=white/black`,
 `menu_color_highlight=black/white`); GRUB loads `lit.elf` (bare-metal VMM)
 with multiboot2; the VMM takes E820/ACPI, sets up 12 vCPUs, 8 GiB UMA, a
-256 GB NVMe partition, then boots the guest. Linux is the user's decision;
+512 GB NVMe partition, then boots the guest. Linux is the user's decision;
 this is only a plan.

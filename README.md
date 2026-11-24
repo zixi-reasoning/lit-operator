@@ -26,7 +26,7 @@ S = (X, F),   T = (S, d),   A(t+1) = F(A(t))
 ./sw/build.sh          # lib/liblit.a、lib/liblit.so（只含 src/lit_original.c）
 ./sw/clean.sh          # 只删 build/sw 和 lib/
 ./vm/qemu-x86/build.sh # 外部 QEMU v10.2.4 + LIT x86 胶水（单补丁）
-./vm/ubuntu-vnc.sh     # LIT q35 Ubuntu 桌面 VM（实验性），VNC :1 + 查看器
+./vm/baremetal/initramfs/build.sh # 直接启动用的 kernel+initramfs
 ```
 
 **已观察（2026-11-24）**：`-cpu lit` 下 32 个计算簇执行同一个 multiboot
@@ -36,56 +36,27 @@ store。**这不是 Linux**；Linux 由用户决定，当前未尝试。产生�
 观察记录保存在 [`memory/status.md`](memory/status.md)，不是现在的可复现
 测试命令。
 
-## Ubuntu 桌面 VM（LIT q35，实验性）
+## 直接启动 LIT SoC
 
-`vm/ubuntu-vnc.sh` 用**本仓库构建的 LIT QEMU** 起 q35：
+主线：GRUB 菜单 **LIT SoC** 加载宿主 Linux kernel + 自定义 dracut
+initramfs；initramfs 的 `pre-pivot` hook 在切进 Fedora 之前直接 exec
+LIT QEMU。没有 Fedora 用户态，宿主内核提供硬件/总线；QEMU 用
+SDL/KMSDRM 把安装界面直接画到物理显示器。
 
-```sh
-qemu-system-x86_64 -M q35 -accel tcg \
-    -cpu lit,linux-mode=on,group-exec=off,cluster-count=32 -smp 12 -m 8192 ...
-```
-
-Linux 模式用 `group-exec=off`：32 个簇仍然存在、vCPU 仍然整体监督，但标量
-Linux 代码只让 leader 执行；原生 LIT guest 默认 `group-exec=on`，全簇
-广播。原因：Linux 内核/用户态共用栈和内存，32 个簇同时执行会写坏
-lane0 的栈/内核数据，导致三连故障复位（实测 GRUB 循环）。`group-exec=off`
-后用户已观察到 **Ubuntu 图形安装器**。
-
-即默认 12 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，4 是轻载档）、
-8 GiB、256 GB qcow2。安装阶段用 **QEMU 默认 SeaBIOS + direct kernel**：
-`-kernel img/ubuntu-26.04.1-vmlinuz -initrd img/ubuntu-26.04.1-initrd
--append "console=ttyS0 console=tty0" -cdrom ISO`，安装盘是
-`-drive if=virtio`；显示用 `-device virtio-vga-gl,blob=on` +
-`-display egl-headless`（virtio-gpu + virgl 3D + blob/host-visible，
-宿主 GPU 渲染，VNC 不会像 bochs/stdvga 那样黑屏）。默认起 VNC
-`127.0.0.1:1`（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
-`DISPLAY_MODE=vnc|none` 可关窗口。`QUIET=1` 关掉脚本说明行。
-
-默认还接上现代机器服务：xHCI + USB tablet 绝对指针、virtio-net
-（`127.0.0.1:2222` 转发 guest 22）、virtio-rng、virtio-balloon、
-Intel HDA 音频（宿主 PulseAudio/PipeWire）、TPM 2.0（swtpm）、
-virtiofs 共享目录（tag `hostshare`）、SPICE（5930，含 clipboard/agent
-通道）、QMP（`img/qmp.sock`）、i6300esb watchdog。`UEFI=1` 可切 OVMF +
-pflash，`SECURE_BOOT=1` 再加 SMM/Secure Boot；默认仍走 SeaBIOS + direct
-kernel，避免固件慢路径。guest 里装 `qemu-guest-agent`、`spice-vdagent`
-后，关机/IP/剪贴板/动态分辨率才会真正生效；共享目录用
-`sudo mount -t virtiofs hostshare /mnt` 挂载。`IOMMU=1` 已接线，但在
-LIT 短测里触发 initramfs unpack write error + panic，默认关闭。
-`TPM=0`、`VIRTIOFS=0`、`SPICE=0`、`AUDIO=none`、`SSH_PORT=0` 可逐项关闭。
-
-内核日志写在 `img/kernel-serial.log`。装完 `-no-reboot` 让 QEMU 退出；
-下一次运行按 virtio 磁盘启动。
-
-要**最啰唆的内核日志**：
+- `-cpu lit,linux-mode=on,group-exec=off,cluster-count=32`：Linux 标量
+  代码只跑 leader，32 个簇仍存在并由 vCPU 整体监督。
+- 12 vCPU × 32 簇；guest RAM = host `MemTotal` − 1 GiB（本机 26633 MiB）。
+- `-vga virtio`（2D）+ `-display sdl,gl=off`，输出到 `/dev/dri/card0`，
+  默认不走 VNC。
+- `img/` 只保留一个 **512 GiB** qcow2 和 Ubuntu 安装 ISO；磁盘未分区时
+  QEMU 从 ISO 启动安装器，装好后从 virtio 磁盘启动。
+- Fedora 仍是默认 GRUB 项；选 `LIT SoC` 进入。hook 找不到镜像、DRM
+  或 QEMU 退出时，dracut 继续 pivot 回 Fedora。
 
 ```sh
-./vm/ubuntu-vnc.sh install              # 默认写 img/kernel-serial.log
-QUIET=1 ./vm/ubuntu-vnc.sh install      # 安静
+./vm/baremetal/initramfs/build.sh
+sudo ./vm/baremetal/install-grub.sh   # 备份 grub.cfg，保留 Fedora 回退
 ```
-
-这是 **TCG**：原生 LIT guest 每个 TB 广播到全部计算簇；Linux 用
-`group-exec=off`，只有 leader 执行。UEFI/GRUB 的固件/guest PC 门仍保留
-在产品里，但 Ubuntu 脚本走 SeaBIOS + direct kernel，不经过它。
 
 ## 嵌套结构
 
@@ -116,7 +87,7 @@ AVX-512，2×16 GB DDR5-5600（理论 89.6 GB/s），1 TB NVMe。
 | `vcpu_count` | **12** |
 | 总计算簇 | **384** |
 | UMA | **8 GiB** |
-| 磁盘 | **256 GB** |
+| 磁盘 | **512 GB** |
 | LIT 虚拟主频 | **2.4 GHz** |
 
 - 32 簇 = 4 个 512-bit ZMM/guest 寄存器；8 KiB/vCPU 放得进 48 KiB L1d；
@@ -125,17 +96,7 @@ AVX-512，2×16 GB DDR5-5600（理论 89.6 GB/s），1 TB NVMe。
 - 带宽诚实口径：2^8 B/cycle × 2.4 GHz = 614.4 GB/s 理论，但物理
   DDR5-5600 双通道只有 89.6 GB/s（实际约 70–80），差 6.86×；2.4 GHz 下
   物理 DRAM 只够约 37.3 B/cycle。2^8 是硅片/虚拟峰值，不是本机实测承诺。
-- 裸机入口在 `vm/baremetal/`：**GRUB `LIT SoC`** 加载宿主 kernel +
-  自定义 dracut initramfs，`pre-pivot` hook 在切进 Fedora 之前直接
-  exec LIT QEMU；没有 Fedora 用户态，宿主内核供硬件/总线。QEMU 用
-  SDL/KMSDRM 把安装界面直接画到物理显示器，不再走 VNC；guest RAM
-  默认 host `MemTotal` 减 1 GiB（本机 26633 MiB），QEMU 起不来会回退
-  到 Fedora。
-
-```sh
-./vm/baremetal/initramfs/build.sh
-sudo ./vm/baremetal/install-grub.sh   # 备份 grub.cfg，保留 Fedora 回退
-```
+- 直接启动路径见上文“直接启动 LIT SoC”；`img/` 只留 512 GiB 磁盘和 ISO。
 
 详见 [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) 第 9 节。
 

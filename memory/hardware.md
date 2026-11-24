@@ -19,7 +19,7 @@
 | `vcpu_count` | **12** |
 | 总计算簇 | **384** |
 | UMA | **8 GiB**（8 GiB die 颗粒） |
-| 磁盘 | **256 GB** |
+| 磁盘 | **512 GB** |
 | LIT 虚拟主频 | **2.4 GHz** |
 
 ### 32 簇
@@ -60,7 +60,7 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
   `/boot/lit-initramfs-6.19.10-300.fc44.x86_64.img`。initramfs 的
   `pre-pivot` hook 在 pivot 前 exec LIT QEMU；宿主内核供硬件/总线，
   没有 Fedora 用户态。QEMU 2D `virtio-vga`、SDL/KMSDRM 直接画到物理
-  显示器（`-display sdl,gl=off`，VNC 只在 `LIT_VNC_FALLBACK=1` 时用）、
+  显示器（`-display sdl,gl=off`，无 VNC 路径）、
   `-serial stdio`、12×32；guest RAM 默认 host `MemTotal` - 1 GiB
   （本机 26633 MiB，`LIT_MEM` 可覆盖）；home btrfs subvol rw 挂载，
   使用 `img/`。Fedora 仍是默认项；hook 失败会 pivot 回 Fedora。
@@ -71,21 +71,13 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
   把旧 `/etc/grub.d/40_lit_soc` 备份到 `/root` 下，避免 grub2-mkconfig
   把备份再当菜单项。
 
-## 5. Ubuntu 桌面 VM（LIT q35，实验性）
+## 5. 镜像目录与直接启动
 
-宿主性能挡：用户先要“猛兽出笼”（`hpc-compute`/EPP performance/5.158 GHz），
-2026-11-24 晚又要求 **tuned 回默认**；当前 `tuned-adm profile balanced`，
-governor `powersave`、EPP `balance_performance`、`scaling_max_freq` 仍为
-cpuinfo_max（Zen 5 5.158 GHz，Zen 5c 3.289 GHz）。QEMU 仍放开到 12 vCPU。
-
-宿主上用 `vm/ubuntu-vnc.sh`：本仓库构建的 QEMU，
-`-M q35 -cpu lit,linux-mode=on,group-exec=off,cluster-count=32`，默认
-12 vCPU × 32 簇（`VM_CPUS` 可调，4 是轻载档）、8 GiB、256 GB，TCG，**SeaBIOS + direct kernel**
-（`-kernel/-initrd -append console=ttyS0 -cdrom ISO`），安装盘
-`-drive if=virtio`，显示 `-device virtio-vga-gl,blob=on -display
-egl-headless`（virgl 3D，宿主 GPU 渲染）+ VNC :1 + 本地 `vncviewer` 窗口。
-默认现代服务：xHCI/USB tablet、virtio-net、rng、balloon、HDA 音频、
-TPM 2.0、virtiofs（`img/share`）、SPICE、QMP、watchdog。`UEFI=1`/
-`SECURE_BOOT=1` 可选；`IOMMU=1` 在 LIT 短测中导致 initramfs unpack
-write error + panic，默认关闭。Linux 启动由用户手工观察，当前不声称
-已启动；这不是商品 KVM 虚拟机。
+- `img/` 只保留一个 **512 GiB** qcow2 和 Ubuntu 安装 ISO；不再保留
+  `vmlinuz`、`initrd`、EFI/pflash 日志、TPM state、virtiofs share 或
+  socket 等中间产物。
+- VNC 宿主 VM 路径已删除（`vm/ubuntu-vnc.sh` 不再存在）。主线是
+  `vm/baremetal/` 的 GRUB `LIT SoC`：宿主 kernel + initramfs 在 pivot
+  前 exec QEMU，SDL/KMSDRM 直接显示到物理屏幕。
+- guest RAM 默认 host `MemTotal` - 1 GiB（本机 26633 MiB）；home btrfs
+  subvol 以 rw 挂载，QEMU 使用 `img/` 里的 512 GiB 盘和 ISO。
