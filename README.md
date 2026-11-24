@@ -1,277 +1,132 @@
 # LIT SoC
 
-**简体中文** | [English docs](docs/en/)
+**开机选 `LIT SoC`，QEMU 把安装器直接画到物理显示器；装完再从同一菜单进系统。**
 
-> 离散迭代系统 `S = (X, F)`、`T = (S, d)`、`A(t+1) = F(A(t))`。
-> **LIT SoC = n 个 LIT vCPU；LIT vCPU = 32 个计算簇；计算簇 = 32 个
-> 64 位寄存器槽。** 广播只在 vCPU 内的 32 个计算簇上做；vCPU 之间不广播。
+LIT SoC 不是跑在 Fedora 桌面里的一个进程。GRUB 加载宿主内核和一块
+自带 QEMU 运行时的 initramfs，在系统 pivot 进 Fedora 之前直接启动
+QEMU；宿主内核只提供硬件和总线，Fedora 用户态完全不参与。
 
-```text
-S = (X, F),   T = (S, d),   A(t+1) = F(A(t))
-```
+## 一条龙
 
-## 2026-11-24 方向
-
-- **商品 ISA = x86-64**，宿主是 x86 R9；QEMU for x86 提供 `CPUX86State`、
-  QOM CPU 类型和商品指令执行。
-- **LIT 原创层与 ISA 无关**：`LitOriginal` 只管 32 个计算簇、一个共享 PC、
-  组停机、V/F 图、每周期全局提交和加权汉明距离；它不含任何手写指令表。
-- **A64 已彻底删除**：A64 商品层、flat table、A64 文档和 A64 备份都不在
-  工作树；只有 git 历史里还能查到（不改写历史就删不掉）。
-- QEMU x86 源码克隆在 `build/qemu-x86/`（v10.2.4，gitignored，不 vendor）。
-
-## 构建
-
-```sh
-./sw/build.sh          # lib/liblit.a、lib/liblit.so（只含 src/lit_original.c）
-./sw/clean.sh          # 只删 build/sw 和 lib/
-./vm/qemu-x86/build.sh # 外部 QEMU v10.2.4 + LIT x86 胶水（单补丁）
-./vm/baremetal/initramfs/build.sh # 直接启动用的 kernel+initramfs
-```
-
-**已观察（2026-11-24）**：`-cpu lit` 下 32 个计算簇执行同一个 multiboot
-guest；200 拍后 cluster `%eax` 从 `0x1043` 到 `0x1062`，`d=2`，含 RAM
-store。**这不是 Linux**；Linux 由用户决定，当前未尝试。产生这些输出的
-`dev/` 测试 guest 和 `LIT_X86_DEBUG` 探针已按"只留产品"的要求删除；
-观察记录保存在 [`memory/status.md`](memory/status.md)，不是现在的可复现
-测试命令。
-
-## 直接启动 LIT SoC
-
-主线：GRUB 菜单 **LIT SoC** 加载宿主 Linux kernel + 自定义 dracut
-initramfs；initramfs 的 `pre-pivot` hook 在切进 Fedora 之前直接 exec
-LIT QEMU。没有 Fedora 用户态，宿主内核提供硬件/总线；QEMU 用
-SDL/KMSDRM 把安装界面直接画到物理显示器。
-
-- `-cpu lit,linux-mode=on,group-exec=off,cluster-count=32`：Linux 标量
-  代码只跑 leader，32 个簇仍存在并由 vCPU 整体监督。
-- 12 vCPU × 32 簇；guest RAM = host `MemTotal` − 1 GiB（本机 26633 MiB）。
-- `-vga virtio`（2D）+ `-display sdl,gl=off`，输出到 `/dev/dri/card0`，
-  默认不走 VNC。
-- Fedora 仍是默认 GRUB 项；选 `LIT SoC` 进入二级菜单。hook 找不到
-  镜像、DRM 或 QEMU 退出时，dracut 继续 pivot 回 Fedora。
-
-### 放 ISO 和磁盘
-
-`img/` 只放两类文件，不写死系统：
-
-```text
-img/
-├─ *.iso         任意可引导 ISO；hook 取文件名排序后的第一个
-└─ litdisk.qcow2 可选，512 GiB 系统盘；没有时安装模式自动创建
-```
-
-把 ISO 下载/复制到 `img/` 即可，例如：
+### 1. 把 ISO 放进 `img/`
 
 ```sh
 mkdir -p img
-# 浏览器下载后复制：
 cp ~/Downloads/ubuntu-26.04.1-desktop-amd64.iso img/
-# 或用你选的镜像站地址：
+# 或者从你选的镜像站下载：
 curl -L -o img/ubuntu-26.04.1-desktop-amd64.iso '<ubuntu-mirror-url>'
 ```
 
-要换系统/版本，直接替换或新增 `img/*.iso`；建议只留一个，避免
-“第一个”不是你想要的那个。磁盘文件固定建议叫 `litdisk.qcow2`，
-不要和 ISO 同名。
+`img/` 里放一个 `*.iso` 即可；initramfs 取文件名排序后的第一个。
+要换系统或版本，直接换这个 ISO，不用改 GRUB。
 
-GRUB 二级菜单只有两项：
+系统盘固定叫 `img/litdisk.qcow2`，虚拟大小 **512 GiB**；如果不存在，
+第一次选安装时会自动创建。
+
+### 2. 构建
+
+```sh
+./sw/build.sh                     # LIT 原创层
+./vm/qemu-x86/build.sh            # LIT QEMU + qemu-img
+./vm/baremetal/initramfs/build.sh # 宿主 kernel 用的直启 initramfs
+```
+
+QEMU 依赖（Fedora）：
+
+```sh
+sudo dnf install virglrenderer-devel libepoxy-devel \
+    pulseaudio-libs-devel libslirp-devel SDL2-devel
+```
+
+### 3. 装 GRUB 菜单
+
+```sh
+sudo ./vm/baremetal/install-grub.sh
+```
+
+脚本备份 `/boot/grub2/grub.cfg`，生成一个默认外观的二级菜单：
 
 ```text
 LIT SoC
-├─ Install from ISO in img/    # 强制从第一个 *.iso 启动安装器
-└─ Boot installed disk         # 从第一个 *.qcow2/*.img/*.raw 启动
+├─ Install from ISO in img/
+└─ Boot installed disk
 ```
 
-安装项会在没有磁盘时创建 `litdisk.qcow2`（默认 512 GiB）；
-`lit.mode=install` / `lit.mode=disk` 通过内核命令行传给 initramfs
-hook，GRUB 本身不写死 ISO 路径或系统名。
+Fedora 仍是默认启动项；要进 LIT 就在 GRUB 里选 `LIT SoC`。
+
+### 4. 重启，装，再启动
+
+选 **Install from ISO in img/**：QEMU 从 `img/*.iso` 启动安装器，画面在
+物理显示器上，键盘鼠标走宿主 DRM/input。装完重启，选
+**Boot installed disk**：QEMU 从 `img/litdisk.qcow2` 启动。
+
+这就是全部操作：放 ISO、构建、装菜单、重启。没有 VNC，没有 Fedora
+桌面，没有额外的虚拟机管理程序。
+
+## 它是什么
+
+```text
+LIT SoC
+└─ n 个 LIT vCPU（产品默认 4，硅目标 128）
+   └─ 32 个计算簇 / vCPU
+      └─ 32 个 64 位寄存器槽 / 簇
+```
+
+- **广播只在 vCPU 内**：32 个计算簇共享一个 PC、一条指令流；vCPU 之间
+  各有 PC，不广播。
+- **V/F 图住在寄存器文件里**：`r[0]=V`、`r[1]=src`、`r[2]=gain`、
+  `r[3]=weight`，每周期全局提交全部簇，加权 Hamming 得到距离。
+- **原创层不碰商品 ISA**：`src/lit_original.c` 只管共享 PC、组停机、
+  V/F 图和提交；x86-64 指令交给 QEMU。
+- **商品层是 QEMU**：`LITX86CPU` 是 `X86CPU` 的 QOM 子类，隐藏 32 个
+  完整簇状态，TCG 把一个 TB 广播到所有簇。Linux 模式用
+  `group-exec=off`，标量 Linux 代码只跑 leader。
+
+## 直启链
+
+```text
+GRUB 'LIT SoC'
+  └─ host vmlinuz + lit-initramfs
+       └─ QEMU runtime + .so + pc-bios + SDL/KMSDRM
+            └─ -cpu lit 的 LIT SoC
+                 ├─ 12 vCPU × 32 簇
+                 ├─ img/litdisk.qcow2（512 GiB）
+                 └─ img/*.iso（安装器，可替换）
+```
+
+- **QEMU 运行时寄生在宿主内核上**：initramfs 的 `pre-pivot` hook 在
+  pivot 进 Fedora 前 `exec` QEMU；宿主内核供 syscall、DRM/KMS、input、
+  网络，Fedora root 只读挂载来取 `img/`。
+- **物理显示**：`-display sdl,gl=off`，SDL/KMSDRM 直接占
+  `/dev/dri/card0`，安装器就在机器自己的屏幕上。
+- **满内存**：guest RAM = 宿主 `MemTotal` − 1 GiB（本机 26633 MiB）。
+- **大硬盘**：`litdisk.qcow2` 512 GiB；空白盘自动建，装完即用。
+- **不写死系统**：GRUB 只传 `lit.mode=install|disk`，ISO 和磁盘由
+  initramfs 在 `img/` 里搜索。
+
+## 目录
+
+```text
+include/             原创层接口
+src/                 共享 PC、组停机、V/F 图、提交、Hamming
+sw/                  liblit.a / liblit.so 构建
+vm/qemu-x86/         LIT QEMU 胶水、单补丁、构建
+vm/baremetal/        GRUB 二级菜单、initramfs、安装器
+docs/                中/英架构说明
+memory/              因果记忆
+img/                 litdisk.qcow2 + *.iso（本地，gitignored）
+build/               外部 QEMU 源码/构建（本地，gitignored）
+```
+
+## 常用命令
 
 ```sh
+./sw/build.sh
+./sw/clean.sh
+./vm/qemu-x86/build.sh
 ./vm/baremetal/initramfs/build.sh
-sudo ./vm/baremetal/install-grub.sh   # 备份 grub.cfg，保留 Fedora 回退
+sudo ./vm/baremetal/install-grub.sh
 ```
 
-## 嵌套结构
-
-```text
-LIT SoC
-└─ n × LIT vCPU（产品 4，硅目标 128）
-   └─ 32 × 计算簇
-      └─ 32 × 64 位寄存器槽
-```
-
-- 一个计算簇就是一组寄存器，不是一个小核：没有独立 PC、调度或异常上下文。
-- `cluster_count` 个计算簇共享 vCPU 的 PC 和指令流；每周期收到同一条
-  x86-64 指令。默认 32，可配置。
-- vCPU 之间各有自己的 PC，不广播、不锁步；通过共享 UMA 和 SoC 设备协作。
-- **UMA 以 8 GiB die 为颗粒**：产品基线 1 颗 = 8 GiB；更大系统叠 N 颗 =
-  N × 8 GiB。不把单颗 die 做成可变大小。
-- 默认 4 vCPU（128 计算簇，硅目标 128 vCPU/4,096 计算簇）；`vcpu_count`
-  和 `cluster_count` 都是运行时可配置的。
-
-## 本机最优配置（2026-11-24）
-
-物理机：AMD Ryzen AI 9 HX 370（Zen 5），12 核/24 线程，最大 5.158 GHz，
-AVX-512，2×16 GB DDR5-5600（理论 89.6 GB/s），1 TB NVMe。
-
-| 项 | 最优值 |
-|---|---|
-| `cluster_count` | **32 / vCPU** |
-| `vcpu_count` | **12** |
-| 总计算簇 | **384** |
-| UMA | **8 GiB** |
-| 磁盘 | **512 GB** |
-| LIT 虚拟主频 | **2.4 GHz** |
-
-- 32 簇 = 4 个 512-bit ZMM/guest 寄存器；8 KiB/vCPU 放得进 48 KiB L1d；
-  32 槽正好是图和 Hamming 的槽数。
-- 12 vCPU = 12 物理核，一个重 vCPU 一核；另外 12 个 SMT 兄弟留给 VMM/IO。
-- 带宽诚实口径：2^8 B/cycle × 2.4 GHz = 614.4 GB/s 理论，但物理
-  DDR5-5600 双通道只有 89.6 GB/s（实际约 70–80），差 6.86×；2.4 GHz 下
-  物理 DRAM 只够约 37.3 B/cycle。2^8 是硅片/虚拟峰值，不是本机实测承诺。
-- 直接启动路径见上文“直接启动 LIT SoC”；`img/` 只留 512 GiB 磁盘和 ISO。
-
-详见 [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) 第 9 节。
-
-## 三主张
-
-### VF 动态图
-
-簇寄存器 `r[0..3]` 就是图槽：
-
-```text
-r[0] = V        r[1] = src        r[2] = gain        r[3] = weight
-V_next[i] = oldV[src[i]] * gain[i]
-```
-
-每周期全局提交全部簇；`d = sum weight[i] * popcount(oldV[i] xor V_next[i])`。
-写 `r[1]`/`r[2]` 下一周期自动重连。没有模式位、图 MMIO 页或宿主 commit 调用。
-Linux 模式把图移入 `g_*` 影子槽，`r[0..3]` 让给 x86 ABI。
-
-### 广播
-
-一个共享 PC，每周期把同一条 x86-64 指令发给全部计算簇，每个簇用自己的
-寄存器执行；组停机原子。**广播只在 vCPU 内做，vCPU 之间没有广播。**
-
-### 汉明规约
-
-`distance_hamming()` 是精确的整数加权汉明；`d=0` 是固定点，收敛证书在
-机器外。机器只提供有限状态、精确距离和有序周期。
-
-## 原创层 API
-
-用户只调一个循环；广播、VF 动态计算、汉明规约三步写死在里面：
-
-```c
-#define N 32
-
-LitCluster clusters[N];
-uint64_t g_v[N], g_src[N], g_gain[N], g_weight[N];
-uint64_t old_v[N], next_v[N];
-uint32_t old_w[N];
-
-LitOriginalConfig cfg = {
-    .cluster_count = N,
-    .cluster = clusters,
-    .g_v = g_v, .g_src = g_src, .g_gain = g_gain, .g_weight = g_weight,
-    .old_v = old_v, .next_v = next_v, .old_w = old_w,
-};
-
-LitOriginal o;
-
-lit_original_init(&o, &cfg, &ops, qemu_ctx);  /* ops 可接 QEMU CPUX86State */
-lit_original_graph_init(&o);
-
-/* SoC 层：vcpu_count 也是运行时配置 */
-LitSoc soc;
-lit_soc_init(&soc, vcpu_array, vcpu_count, ram, ram_size, 0);
-
-/* 用户不用手动 begin/commit；run 内部就是
- * 广播 -> VF 过渡 -> 提交 -> 汉明，一环扣一环。 */
-lit_original_run(&o, lit_x86_broadcast_issue, qemu_ctx, UINT64_MAX);
-```
-
-- `lit_original_step()` 跑一整拍，返回该拍汉明距离；正常宿主用
-  `lit_original_run()` 即可。
-- `cycle_begin()` / `cycle_commit()` 是内部三阶段，QEMU 胶水需要精细
-  调度时才直接使用；普通用户不碰。
-- `cluster_count` 和 SoC 的 `vcpu_count` 都是运行时配置，不是编译期常量。
-- `sizeof(LitOriginal) = 128` 字节，`sizeof(LitSoc) = 40` 字节；寄存器簇、
-  影子图和周期快照都由宿主提供。默认 32 簇时每 vCPU 约 9,984 字节存储。
-- `LitClusterOps` 是商品寄存器接缝；为 `NULL` 时使用 `cluster[]` 数组。
-
-## 已观察的 QEMU x86 闭环
-
-```text
-X86CPU (QOM)
-└─ LITX86CPU（-cpu lit）
-   ├─ parent_obj           cluster 0
-   ├─ cluster[31]          隐藏簇，完整 X86CPU 布局 + 各自 TLB
-   └─ LitOriginal           全部计算簇、共享 PC、组停机、图、汉明
-```
-
-QEMU TCG 在精确原型里用 `one-insn-per-tb=on` 翻译一条 x86-64 指令；LIT
-钩子把它在 lane 0 和 31 个隐藏簇上各执行一次，然后提交 VF 图和汉明。
-Ubuntu VM 脚本按吞吐关掉了这个开关，图改为每 TB 提交。`CPUClass::
-lit_exec_tb` 是唯一的 QEMU 通用钩子；每个隐藏簇是完整 `X86CPU`，所以
-`env_cpu()`/`env_archcpu()` 和 softmmu helper 有效。
-
-`lit` 是 **CPU 型号**，不是只能配 `lit-soc`：
-
-```sh
-qemu-system-x86_64 -M q35 -cpu lit,cluster-count=32 -m 8G ...
-qemu-system-x86_64 -M q35 -cpu lit,linux-mode=on -smp 4 -m 4G ...
-qemu-system-x86_64 -M lit-soc                # 默认 4 vCPU/8 GiB
-```
-
-`-M q35 -cpu lit` 已观察：`model=lit`、`cluster-count=8`、`-smp 2` 都正常。
-
-已观察输出（探针现已移除，下面是当时的记录）：
-
-```text
-lit: cpu0 200 cycles, clusters=32, d=2, pc=100019, hidden_exc=0
-lit: cpu0 cluster  0 rax=1043 rbx=9500
-lit: cpu0 cluster  1 rax=1044 rbx=9500
-...
-lit: cpu0 cluster 31 rax=1062 rbx=9500
-```
-
-另外已观察：
-
-- `-cpu lit,cluster-count=8`：只有 8 个簇，`%eax` 为 `0x1043..0x104a`。
-- `-M lit-soc`：默认 4 个 `model=lit` vCPU、8 GiB UMA；`-smp 2` 的
-  `info cpus` 显示 2 个 LIT vCPU。
-- 组 port I/O：32 簇执行同一条 `outb $0xE9`，debugcon 每组只收到 1 字节
-  （67 字节），不是 32 倍。
-- 组 MMIO（APIC/IPI 与设备）：cluster 0 做一次读/写，隐藏簇重放读值、
-  跳过写。trace 中 APIC ID 读 1 次、guest ICR 写 1 次、IOAPIC IOREGSEL/
-  IOWIN 各 1 次，全部 `cpu 0`，没有隐藏簇的重复事务。
-- 隐藏簇除零：32 簇里 31 个隐藏簇各触发 `#DE`，共 1240 次被
-  `sigsetjmp` 捕获，lane 0 继续跑完 200 拍，QEMU 不崩。
-- `linux-mode=on` 仍执行整个 vCPU；vCPU 是监督粒度。
-
-仍未实现：Linux 启动（APIC MMIO/IPI 组语义和 MMIO 设备组过滤已完成）。
-**不声称 Linux。**
-
-## 文档
-
-| 入口 | 内容 |
-|---|---|
-| [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) | LIT SoC 嵌套架构、三主张、QEMU x86 注册 |
-| [`docs/en/x86-soc.md`](docs/en/x86-soc.md) | English mirror |
-| [`vm/qemu-x86/README.md`](vm/qemu-x86/README.md) | QEMU x86 胶水、构建脚本与已观察闭环 |
-
-## 边界
-
-- **不 vendor QEMU。** 外部 checkout 在 `build/qemu-x86/`，胶水/补丁放
-  `vm/qemu-x86/`；不要把上游 QEMU 复制进 git。
-- **不手写商品指令。** 缺指令就补 QEMU 侧或走 QEMU 回退，不加私有 opcode、
-  不做 flat table。
-- **不恢复 A64。** A64 商品层、flat table 和 A64 文档不在工作树；git 历史
-  里的旧记录不算产品路径。
-- **不加测试/探针/演示树。** 产品树只留源码和构建脚本；验证在仓库外做，
-  结果记录在 [`memory/status.md`](memory/status.md)。
-- **不把未观测的启动阶段写成已通过。** 观察到过 dev-only multiboot 闭环
-  （探针已删），它不是 Linux；Linux 由用户决定，未尝试。
-- **2.4 GHz / 614.4 GB/s 是硅片目标**，不是 C 模型或 QEMU 的实测承诺。
+架构细节见 [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md)；
+因果记录见 [`memory/`](memory/)。
