@@ -1,14 +1,52 @@
-> 2026-11-23 层级修正：`M` = 一个 vCPU（内部 128 计算簇/lane）；SoC = 128 个 `M`/vCPU；QEMU 128 vCPU = 128 个 `M`；`lane` = 计算簇。M0a（2026-11-23）已把 M 改成单 vCPU 的 128-lane 组：共享 PC、组停机、每 lane 寄存器/flags/SPSR、图快照在 M 内；旧笔记里的 "128 核 / hart / per-core PC" 是 M0a 前扁平实现的历史口径，不是当前 robot-group 语义。固定 UMA：8 GiB + 2^7（LIT 5.0 GHz → 640 GB/s；Apple-class），详见 [lit-architecture.md](lit-architecture.md)。
+# LIT 记忆：因果
 
-- [LIT 实现风格](lit-style.md) — 最简 S=(X,F)、T=(S,d) 与迭代；纯 C/静态状态；不做硬件、不要深度学习/HF
-- [LIT 形式核心](lit-formal-core.md) — S=(X,F), X=V_{L=32}, F=f_{L=32}, T=(S,d)；L 为有限符号描述长度，推荐 32、可配置；收敛证书在机器外
-- [LIT C 子集](lit-c-subset.md) — Python 字节码、C99 子集解释器和桥接层都已删除；只保留 LIT 模型和 128 核 A64 C 虚拟机
-- [LIT 换指令集](lit-isa-replacement.md) — 128 核 × 真 AArch64 寄存器、官方 32 位编码、每核 PC（历史扁平口径；目标 lane 共享 vCPU PC）；SAT 已删
-- [LIT 当前状态](lit-project-state.md) — 2026-11-24 LIT/lit-arch；M0 全过（group 3530/0，vm 2437/0，pillars 1043/0，soc_ram_probe 198/0，QEMU hello/broadcast/allharts 均 status 13）；M=127,800，LitSoc=17,486,000；M1 82/0+29/0+43/0+12/0，M2 194/0+88/0，M3 72/0+17/0；EL0 11/0、MMU 26/0、Linux 寄存器模式 15/0、Linux compat 8/0、PSCI 6/0、16550 32/0、GIC Linux 24/0、GICv3 45/0、FP/SIMD+BF16 80/0；QEMU 8 个 VirtIO transport + raw Image/DTB 已通（virtio_probe V，fake Image D×128）；完整 AdvSIMD、更广 virtio 设备族、原版 Linux 启动未验证；详见 [Linux ABI 与 VirtIO](lit-linux-abi.md)
-- [LIT 动态图](lit-dynamic-graph.md) — 图映射到 x0..x3；每槽一条乘边 V_next=V[src]*gain 直接赋值；重连必须自动，不做模式位/MMIO 页
-- [LIT 广播](lit-broadcast.md) — 广播是硬件每周期自动发射端口，用户不能手写；一条共享程序在同一 PC 下进入 128 个 lane；Q2 的 128 vCPU 屏障已在当前树复跑；M0c 把 128 QEMU vCPU 映射为 128 个 M
-- [LIT 二分图线性化](lit-bipartite-linearization.md) — src/gain 是稠密 N×N 矩阵的两数组压缩存法（信奥赛技巧），不是二分图
-- [LIT 乱序 FSM](lit-ooo-fsm.md) — 四态前驱计数 FSM；M0a 起退出 M 周期，保留独立模块（ooo_check）；是二级结论不是第四主张；不做启发式/模式位
-- [Linux ABI 与 VirtIO](lit-linux-abi.md) — x0..x3 普通化靠影子图；QEMU VirtIO transport/DTB/Image/PSCI 路线
-- [LIT VM 路线](lit-vm-roadmap.md) — 裸机/镜像/VMM 契约已通；M0 全过；M1/M2/M3 层全过；EL0/MMU/PSCI/DTB/16550/GICv2/GICv3/FP-SIMD+BF16/QEMU VirtIO 已实现；完整 AdvSIMD、原版 Linux 启动待验；Linux 测试走定制镜像直接上机，绝不做 lane 外设
-- [LIT 总架构](lit-architecture.md) — 计算簇/compute cluster (lane) → 128/vCPU → 128 vCPU/SoC（16,384 计算簇）；M=vCPU，LitSoc=板，SoC=128 M；QEMU 128 vCPU=128 M；固定 UMA 8 GiB+2^7（LIT 5.0 GHz → 640 GB/s）；第24章定理条件性 N≤δ0+1；M0a/M0b/M0c 已把 M 实现为 128-lane 组、LitSoc 扩成 128 M、QEMU 映射 128 vCPU；M0.4 固定 8 GiB QEMU RAM
+> 先读这一页。这里只记“为什么这样做”和“现在做到哪”；细节在
+> [设计](design.md)、[状态](status.md)、[硬件](hardware.md)、
+> [历史](history.md)。
+
+## 当前机器（2026-11-24 晚）
+
+- **LIT SoC = `vcpu_count` 个 LIT vCPU**；**LIT vCPU = `cluster_count`
+  个计算簇**；**计算簇 = 32 × 64 位寄存器槽**。
+- 默认 4 vCPU × 32 簇；硅目标 128 vCPU × 32 = 4,096 簇；本机规划
+  12 vCPU × 32 = 384 簇。`cluster_count` 和 `vcpu_count` 都是运行时配置，
+  层里没有硬编码定长数组。
+- **广播只在 vCPU 内**，跨它的计算簇；vCPU 之间不广播，只共享 UMA 和
+  SoC 设备。
+- **原创层**：`src/lit_original.c` + `include/lit_original.h`。共享 PC、
+  组停机、V/F 图、每周期全局提交、加权汉明。`sizeof(LitOriginal)=128`，
+  所有存储由宿主提供；无 `malloc`、无宿主 I/O、无商品指令表。
+- **商品 ISA = x86-64**。QEMU x86 外部树在 `build/qemu-x86/`
+  （v10.2.4，gitignored，不 vendor），胶水在 `vm/qemu-x86/`。
+  不手写商品指令解码器。
+- **UMA = 8 GiB die 颗粒**；产品基线 8 GiB，更大系统叠 N 颗。
+- 本机规划：8 GiB UMA、256 GB 盘、虚拟 2.4 GHz。
+
+## 因果链
+
+| 因 | 决定 | 果 |
+|---|---|---|
+| 宿主是 x86 R9；商品指令无穷多 | 商品 ISA 用 x86-64，QEMU x86 提供 `CPUX86State`/QOM/TCG | 原创层保持 ISA-agnostic，只做三大主张 |
+| 一组一 PC，计算簇只是 32 个寄存器槽 | 每 vCPU 32 个计算簇，广播硬连线 | 组停机和汉明提交天然是原子的，不需要时间锁 |
+| AVX-512 = 8 × 64-bit lane；32 簇 = 4 ZMM/寄存器 | `cluster_count = 32` | 每 vCPU 寄存器文件 8 KiB，装得进 48 KiB L1d |
+| 12 个物理核；SMT 兄弟留给 VMM/IO | `vcpu_count = 12`，共 384 簇 | 一个重 vCPU 占一个核，不抢 AVX-512 单元 |
+| UMA 要能按固定颗粒堆叠 | 8 GiB die，N 颗 = N × 8 GiB | MMIO 放在已填充 RAM 之外，不把单 die 做成可变大小 |
+| Linux 要用 r[0..3] 做普通寄存器 | Linux 模式把图搬到 `g_*` 影子槽 | 商品 ABI 不被周期提交覆写，图仍每拍推进 |
+| 用户要求监督整个 vCPU | 原生和 Linux 都执行全部计算簇 | vCPU 是监督粒度，不是 lane 0 |
+| 收敛证书不属于机器 | 机器只给有限状态、精确 `d`、有序周期 | 没有证明器、模式位、MMIO 页或宿主提交调用 |
+| 2^8 B/cycle 是硅/虚拟峰值 | 物理 DDR5 只有 89.6 GB/s | 内存密集负载受 DRAM 限制，614.4 GB/s 不能当实测 |
+
+## 阅读顺序
+
+1. [设计](design.md) — `S=(X,F)`、`T=(S,d)`、图、广播、汉明、三步循环。
+2. [状态](status.md) — 当前树、已观察证据、未完成项、Ubuntu VNC VM。
+3. [硬件](hardware.md) — 物理机、32/12 规划、带宽诚实口径。
+4. [历史](history.md) — A64/QEMU-A64/自研 JIT 的因果；为什么只剩今天这套。
+
+## 边界
+
+- **不是 Linux。** Linux 启动没有实现、没有观察、没有声称；由用户决定。
+- APIC MMIO/IPI 组语义和 MMIO 设备组过滤已实现；剩余工作是 Linux 启动。
+- 调试探针和 dev-only 测试已从产品树删除；它们产生的观察记录在
+  [状态](status.md)，不把“曾经观察到”写成“现在可复现”。
+- 产品只留源码和构建脚本；不 vendor QEMU，不加 RTL/HDL、测试台、demo 树。

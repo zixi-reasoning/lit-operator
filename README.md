@@ -1,214 +1,269 @@
-# LIT
+# LIT SoC
 
 **简体中文** | [English docs](docs/en/)
 
-> **把 `A(t+1) = F(A(t))` 做成一颗 SoC。**
->
-> 128 个计算簇组成一个 vCPU，128 个 vCPU 组成一颗 SoC。
-> 图不在内存里，也不在 MMIO 里——它在每个 lane 的寄存器堆里。
+> 离散迭代系统 `S = (X, F)`、`T = (S, d)`、`A(t+1) = F(A(t))`。
+> **LIT SoC = n 个 LIT vCPU；LIT vCPU = 32 个计算簇；计算簇 = 32 个
+> 64 位寄存器槽。** 广播只在 vCPU 内的 32 个计算簇上做；vCPU 之间不广播。
 
 ```text
 S = (X, F),   T = (S, d),   A(t+1) = F(A(t))
 ```
 
-一句话：**LIT 是一颗离散迭代 SoC**。它的一个周期就是一次 `F`；它的并行 lane 是同一次迭代里的坐标，不是 128 个各跑各的程序。
+## 2026-11-24 方向
 
----
+- **商品 ISA = x86-64**，宿主是 x86 R9；QEMU for x86 提供 `CPUX86State`、
+  QOM CPU 类型和商品指令执行。
+- **LIT 原创层与 ISA 无关**：`LitOriginal` 只管 32 个计算簇、一个共享 PC、
+  组停机、V/F 图、每周期全局提交和加权汉明距离；它不含任何手写指令表。
+- **A64 已彻底删除**：A64 商品层、flat table、A64 文档和 A64 备份都不在
+  工作树；只有 git 历史里还能查到（不改写历史就删不掉）。
+- QEMU x86 源码克隆在 `build/qemu-x86/`（v10.2.4，gitignored，不 vendor）。
 
-## SoC 名片
+## 构建
 
-| 项目 | 数值 |
-|---|---|
-| 一个 vCPU（`M`） | 128 个计算簇（lanes），共享一个 PC 和一条指令流 |
-| 一颗 SoC（`LitSoc`） | 128 个 `M`，共 **16,384 条 lane** |
-| 地址空间 | 64 位，8 GiB 固定 UMA，MMIO 在 `0x2_0000_0000` |
-| 中断 | GICv2（按 vCPU bank）+ GICv3（distributor / redistributor / ICC） |
-| 设备 | 纯 VirtIO；QEMU 提供 block / net / input，LIT 不造第二套设备模型 |
-| 指令集 | AArch64 子集 + 虚机所需平台层 + FP/SIMD/BF16 兼容子集 |
-| 实现 | 纯 C11 静态库；无 `malloc`、无宿主 I/O、无数学库 |
-| 尺寸 | `sizeof(M) = 127,800` B；`sizeof(LitSoc) = 17,486,000` B（约 16.7 MiB） |
-| 启动 | 裸机 `lit_soc_*` runner，或 QEMU `lit-softmmu` / `lit-soc` |
-
----
-
-## 它长什么样
-
-一颗 LIT SoC 由 128 个 vCPU（`M`）组成。每个 vCPU 里是 128 个计算簇（lane）；同一个 vCPU 的 128 个 lane 共享一个 PC、一条指令流和一个组停机位，每个 lane 有自己的 `x0..x30`、SP、NZCV、DAIF、SPSR 和 SIMD&FP 寄存器。SoC 层再提供 8 GiB 统一内存、GICv2/GICv3、架构定时器、16550 和 virtio-mmio。QEMU 只是最外层宿主：128 个 QEMU vCPU 一一映射到 128 个 `M`。
-
-**不是 128 个核。** 是 128 个 vCPU；每个 vCPU 里还有 128 个计算簇，合起来 16,384 条 lane。
-
----
-
-## 图就在寄存器堆里
-
-Lane `i` 的 `x0..x3` 就是图槽 `i`：
-
-```text
-x0   V[i]        势能
-x1   src[i]      源槽
-x2   gain[i]     映射增益
-x3   weight[i]   加权汉明权重
+```sh
+./sw/build.sh          # lib/liblit.a、lib/liblit.so（只含 src/lit_original.c）
+./sw/clean.sh          # 只删 build/sw 和 lib/
+./vm/qemu-x86/build.sh # 外部 QEMU v10.2.4 + LIT x86 胶水（单补丁）
+./vm/ubuntu-vnc.sh     # LIT q35 Ubuntu 桌面 VM（实验性），VNC :1 + 查看器
 ```
 
-每个周期：
+**已观察（2026-11-24）**：`-cpu lit` 下 32 个计算簇执行同一个 multiboot
+guest；200 拍后 cluster `%eax` 从 `0x1043` 到 `0x1062`，`d=2`，含 RAM
+store。**这不是 Linux**；Linux 由用户决定，当前未尝试。产生这些输出的
+`dev/` 测试 guest 和 `LIT_X86_DEBUG` 探针已按"只留产品"的要求删除；
+观察记录保存在 [`memory/status.md`](memory/status.md)，不是现在的可复现
+测试命令。
+
+## Ubuntu 桌面 VM（LIT q35，实验性）
+
+`vm/ubuntu-vnc.sh` 用**本仓库构建的 LIT QEMU** 起 q35：
+
+```sh
+qemu-system-x86_64 -M q35 -accel tcg \
+    -cpu lit,linux-mode=on,group-exec=off,cluster-count=32 -smp 4 -m 8192 ...
+```
+
+Linux 模式用 `group-exec=off`：32 个簇仍然存在、vCPU 仍然整体监督，但标量
+Linux 代码只让 leader 执行；原生 LIT guest 默认 `group-exec=on`，全簇
+广播。原因：Linux 内核/用户态共用栈和内存，32 个簇同时执行会写坏
+lane0 的栈/内核数据，导致三连故障复位（实测 GRUB 循环）。`group-exec=off`
+后用户已观察到 **Ubuntu 图形安装器**。
+
+即默认 4 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，12 是推荐上限）、
+8 GiB、256 GB qcow2。固件是**普通 UEFI（OVMF）**，不是 SeaBIOS；OVMF
+变量盘在 `img/ubuntu-26.04.1-vars.fd`。默认起 VNC `127.0.0.1:1`
+（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
+`DISPLAY_MODE=vnc|none` 可关窗口。首次运行建盘并启动安装器，
+`--install` 强制再进安装器。默认走 **UEFI/GRUB 从 sr0 启动 ISO**；
+`grub_platform` 只是 ISO 的裸行，不影响 Try/Install。之前转圈是
+3.4 GB trace 写盘拖的，不是 GRUB。`DIRECT=1` 才用提取出的
+`img/ubuntu-26.04.1-vmlinuz` + `initrd` 通过 OVMF fw_cfg 直启，作为
+调试兜底；ISO 仍作 CD-ROM 给 casper。
+
+要**最啰唆的 EFI 日志**（默认就开，`EFI_VERBOSE=0` 可关）：
+
+```sh
+./vm/ubuntu-vnc.sh install              # 默认写全部 EFI 日志
+EFI_VERBOSE=0 QUIET=1 ./vm/ubuntu-vnc.sh install   # 安静
+```
+
+日志：`img/efi-serial.log`（OVMF BDS + GRUB 控制台）、`efi-debug.log`
+（OVMF DEBUG；Fedora 的 release OVMF 这里是空的）、`efi-pflash.log`
+（pflash trace）和 `efi-qemu.log`（QEMU 异常/中断/复位）。
+
+这是 **TCG**：原生 LIT guest 每个 TB 广播到全部计算簇；Linux 用
+`group-exec=off`，只有 leader 执行。固件和 guest 已分开：
+`<1 MiB`、OVMF DXE（8–12 MiB）、OVMF PEI 低端 RAM（0x70000000–0x80000000）
+和 32 位 pflash（0xFFC00000–0x100000000）只在 cluster 0 执行；其他地址
+（GRUB/Linux，含高 canonical 内核）才进组。之前 32 簇卡死就是 OVMF PEI
+的 `0x7fef3xxx` 没被门住，隐藏簇执行后把 lane0 带死；补上后 1×32/2 GiB
+已到 BdsDxe + GRUB。脚本**关掉了 `one-insn-per-tb`** 换吞吐，所以 LIT 图
+按 TB 提交，不是严格的一指令一拍；原生逐指令模式仍可显式加回。**Linux
+启动正在由用户手工观察，当前不声称已启动**。
+
+## 嵌套结构
 
 ```text
+LIT SoC
+└─ n × LIT vCPU（产品 4，硅目标 128）
+   └─ 32 × 计算簇
+      └─ 32 × 64 位寄存器槽
+```
+
+- 一个计算簇就是一组寄存器，不是一个小核：没有独立 PC、调度或异常上下文。
+- `cluster_count` 个计算簇共享 vCPU 的 PC 和指令流；每周期收到同一条
+  x86-64 指令。默认 32，可配置。
+- vCPU 之间各有自己的 PC，不广播、不锁步；通过共享 UMA 和 SoC 设备协作。
+- **UMA 以 8 GiB die 为颗粒**：产品基线 1 颗 = 8 GiB；更大系统叠 N 颗 =
+  N × 8 GiB。不把单颗 die 做成可变大小。
+- 默认 4 vCPU（128 计算簇，硅目标 128 vCPU/4,096 计算簇）；`vcpu_count`
+  和 `cluster_count` 都是运行时可配置的。
+
+## 本机最优配置（2026-11-24）
+
+物理机：AMD Ryzen AI 9 HX 370（Zen 5），12 核/24 线程，最大 5.158 GHz，
+AVX-512，2×16 GB DDR5-5600（理论 89.6 GB/s），1 TB NVMe。
+
+| 项 | 最优值 |
+|---|---|
+| `cluster_count` | **32 / vCPU** |
+| `vcpu_count` | **12** |
+| 总计算簇 | **384** |
+| UMA | **8 GiB** |
+| 磁盘 | **256 GB** |
+| LIT 虚拟主频 | **2.4 GHz** |
+
+- 32 簇 = 4 个 512-bit ZMM/guest 寄存器；8 KiB/vCPU 放得进 48 KiB L1d；
+  32 槽正好是图和 Hamming 的槽数。
+- 12 vCPU = 12 物理核，一个重 vCPU 一核；另外 12 个 SMT 兄弟留给 VMM/IO。
+- 带宽诚实口径：2^8 B/cycle × 2.4 GHz = 614.4 GB/s 理论，但物理
+  DDR5-5600 双通道只有 89.6 GB/s（实际约 70–80），差 6.86×；2.4 GHz 下
+  物理 DRAM 只够约 37.3 B/cycle。2^8 是硅片/虚拟峰值，不是本机实测承诺。
+- GRUB 黑白菜单显示 LIT；multiboot2 加载 `lit.elf` 裸金属 VMM，再初始化
+  12 vCPU/8 GiB/256 GB。Linux 由用户决定，当前只是规划。
+
+详见 [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) 第 9 节。
+
+## 三主张
+
+### VF 动态图
+
+簇寄存器 `r[0..3]` 就是图槽：
+
+```text
+r[0] = V        r[1] = src        r[2] = gain        r[3] = weight
 V_next[i] = oldV[src[i]] * gain[i]
 ```
 
-所有读取都来自旧的 `V` 快照，所以跨槽读取与 lane 更新顺序无关。`d` 是 128 个槽上的加权汉明距离；没有求和、没有 combine rule、没有 XOR、没有 product mode。
+每周期全局提交全部簇；`d = sum weight[i] * popcount(oldV[i] xor V_next[i])`。
+写 `r[1]`/`r[2]` 下一周期自动重连。没有模式位、图 MMIO 页或宿主 commit 调用。
+Linux 模式把图移入 `g_*` 影子槽，`r[0..3]` 让给 x86 ABI。
 
-`x4..x30` 是普通 A64 暂存寄存器。`m_step()` 就是一个统一周期：
+### 广播
 
-1. 取一条共享指令；
-2. 128 个 lane 一起执行；
-3. 一次性提交 128 个槽的图转移；
-4. 累积加权汉明距离。
+一个共享 PC，每周期把同一条 x86-64 指令发给全部计算簇，每个簇用自己的
+寄存器执行；组停机原子。**广播只在 vCPU 内做，vCPU 之间没有广播。**
 
-### 重连是自动的
+### 汉明规约
 
-在普通 A64 代码里写 `x1` / `x2`，下一个周期图就换边：
+`distance_hamming()` 是精确的整数加权汉明；`d=0` 是固定点，收敛证书在
+机器外。机器只提供有限状态、精确距离和有序周期。
 
-- 没有 enable 位；
-- 没有模式开关；
-- 没有图 MMIO 页；
-- 没有 host “commit” 调用。
+## 原创层 API
 
-### 三个每周期主张
+用户只调一个循环；广播、VF 动态计算、汉明规约三步写死在里面：
 
-| 主张 | 机器行为 |
-|---|---|
-| **广播** | 128 个 lane 每周期执行同一条指令，one PC, one stream |
-| **动态图** | 写 `x1`/`x2`，下一周期自动重连；不需要任何控制寄存器 |
-| **加权汉明** | 每个提交周期对 128 个槽计算 `d`，collapse 型 `F` 一步到底 |
+```c
+#define N 32
 
-乱序执行是二级模块 `lit_ooo`，不在 `M` 周期里，也不是第四个架构主张。
+LitCluster clusters[N];
+uint64_t g_v[N], g_src[N], g_gain[N], g_weight[N];
+uint64_t old_v[N], next_v[N];
+uint32_t old_w[N];
 
----
+LitOriginalConfig cfg = {
+    .cluster_count = N,
+    .cluster = clusters,
+    .g_v = g_v, .g_src = g_src, .g_gain = g_gain, .g_weight = g_weight,
+    .old_v = old_v, .next_v = next_v, .old_w = old_w,
+};
 
-## 兼容性不是 PPT
+LitOriginal o;
 
-Linux 需要的平台层已经落地并门禁：
+lit_original_init(&o, &cfg, &ops, qemu_ctx);  /* ops 可接 QEMU CPUX86State */
+lit_original_graph_init(&o);
 
-| 层 | 已实现 |
-|---|---|
-| 特权级 | EL0 / EL1、SVC、ERET、lower-EL 向量、DAIF/SPSel |
-| 内存 | 4 KiB stage-1 MMU：`TTBR0/TTBR1`、`TCR`、`MAIR`、`SCTLR.M`、翻译/权限/UXN 故障 |
-| 中断 | IRQ/FIQ、WFI/WFE/SEV、架构通用定时器、GICv2、GICv3 + ICC 系统寄存器 |
-| 原子 | LSE `LDADD` 家族、`SWP`、`CAS`、`LDXR/STXR`（8/16/32/64 位） |
-| 启动 | PSCI over SMC/HVC、`VERSION`、`CPU_ON`、`AFFINITY_INFO`、`SYSTEM_OFF/RESET` |
-| 控制台 | 原生 UART + Linux 8250/16550 页 |
-| 设备 | virtio-mmio v2 virtio-blk：4 个 split queue、间接描述符、feature negotiation |
-| 设备树 | 128 个 CPU 节点、PSCI、GICv3、timer、16550、8 个 virtio-mmio |
-| Linux ABI | `x0..x3` 在 Linux 模式退回普通寄存器，图搬进每 M 的影子槽位 |
-| 浮点 | FP/SIMD 兼容子集：标量 S/D、Q/D/S 访问、向量整数、BF16 |
+/* SoC 层：vcpu_count 也是运行时配置 */
+LitSoc soc;
+lit_soc_init(&soc, vcpu_array, vcpu_count, ram, ram_size, 0);
 
-BF16 不是“顺便提一句”的字段，而是完整的一套非 SVE 兼容子集：
-
-```text
-BFCVT · BFCVTN / BFCVTN2 · BFDOT（向量 + 按元素）
-BFMLALB / BFMLALT（向量 + 按元素） · BFMMLA
+/* 用户不用手动 begin/commit；run 内部就是
+ * 广播 -> VF 过渡 -> 提交 -> 汉明，一环扣一环。 */
+lit_original_run(&o, lit_x86_broadcast_issue, qemu_ctx, UINT64_MAX);
 ```
 
-`ID_AA64PFR0_EL1` 公开 FP/AdvSIMD，`ID_AA64ISAR1_EL1` 的 BF16 字段公开 FEAT_BF16。Linux 不需要为 LIT 改一行代码：它看到的是一颗有 FP、有 BF16、有 GICv3、有 PSCI、有 VirtIO 的 arm64 SoC。
+- `lit_original_step()` 跑一整拍，返回该拍汉明距离；正常宿主用
+  `lit_original_run()` 即可。
+- `cycle_begin()` / `cycle_commit()` 是内部三阶段，QEMU 胶水需要精细
+  调度时才直接使用；普通用户不碰。
+- `cluster_count` 和 SoC 的 `vcpu_count` 都是运行时配置，不是编译期常量。
+- `sizeof(LitOriginal) = 128` 字节，`sizeof(LitSoc) = 40` 字节；寄存器簇、
+  影子图和周期快照都由宿主提供。默认 32 簇时每 vCPU 约 9,984 字节存储。
+- `LitClusterOps` 是商品寄存器接缝；为 `NULL` 时使用 `cluster[]` 数组。
 
----
+## 已观察的 QEMU x86 闭环
 
-## 门禁：7,992 项断言，全部 0 failures
+```text
+X86CPU (QOM)
+└─ LITX86CPU（-cpu lit）
+   ├─ parent_obj           cluster 0
+   ├─ cluster[31]          隐藏簇，完整 X86CPU 布局 + 各自 TLB
+   └─ LitOriginal           全部计算簇、共享 PC、组停机、图、汉明
+```
 
-| 层 | 门禁 | 断言 |
-|---|---|---:|
-| 机器人小组 | `group_check` | 3,530 |
-| SoC / vCPU API | `vm_check` | 2,437 |
-| 三个架构主张 | `pillars_check` | 1,043 |
-| 外部 RAM / 地址 | `soc_ram_probe` | 198 |
-| IRQ / FIQ / WFI | `irq_check` | 82 |
-| 架构定时器 | `timer_check` | 29 |
-| GICv2 bank | `gic_check` | 43 |
-| timer → GIC → ERET | `timer_gic_check` | 12 |
-| virtio-blk | `virtio_check` | 194 |
-| VirtIO 多队列/间接描述符 | `virtio_mq_check` | 88 |
-| LSE 原子 | `atomic_check` | 72 |
-| CAS / LL-SC | `excl_check` | 17 |
-| EL0 / EL1 | `el0_check` | 11 |
-| 4 KiB MMU | `mmu_check` | 26 |
-| Linux 寄存器 ABI | `linux_mode_check` | 15 |
-| Linux RAZ/WI + DAIF/SPSel | `linux_compat_check` | 8 |
-| PSCI | `psci_check` | 6 |
-| 16550 | `uart16550_check` | 32 |
-| GICv2 Linux 寄存器面 | `gic_linux_check` | 24 |
-| GICv3 DIST/REDIST/ICC | `gicv3_check` | 45 |
-| FP/SIMD + BF16 | `fpsimd_check` | 80 |
+QEMU TCG 在精确原型里用 `one-insn-per-tb=on` 翻译一条 x86-64 指令；LIT
+钩子把它在 lane 0 和 31 个隐藏簇上各执行一次，然后提交 VF 图和汉明。
+Ubuntu VM 脚本按吞吐关掉了这个开关，图改为每 TB 提交。`CPUClass::
+lit_exec_tb` 是唯一的 QEMU 通用钩子；每个隐藏簇是完整 `X86CPU`，所以
+`env_cpu()`/`env_archcpu()` 和 softmmu helper 有效。
 
-加总：**7,992 项断言，0 failures**。
-
----
-
-## 跑一把
+`lit` 是 **CPU 型号**，不是只能配 `lit-soc`：
 
 ```sh
-./sw/build.sh
-
-cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
-   tools/pillars_check.c lib/liblit.a -o /tmp/pillars_check
-/tmp/pillars_check
+qemu-system-x86_64 -M q35 -cpu lit,cluster-count=32 -m 8G ...
+qemu-system-x86_64 -M q35 -cpu lit,linux-mode=on -smp 4 -m 4G ...
+qemu-system-x86_64 -M lit-soc                # 默认 4 vCPU/8 GiB
 ```
 
-输出：
+`-M q35 -cpu lit` 已观察：`model=lit`、`cluster-count=8`、`-smp 2` 都正常。
+
+已观察输出（探针现已移除，下面是当时的记录）：
 
 ```text
-pillars: all lanes     128/128 executed the shared ADD
-pillars: per-lane src  one ADD reconnected all 128 edges
-pillars: collapse     128 slots in one step, d = 127
-pillars: three claims on one robot group, 1043 checks, 0 failures
+lit: cpu0 200 cycles, clusters=32, d=2, pc=100019, hidden_exc=0
+lit: cpu0 cluster  0 rax=1043 rbx=9500
+lit: cpu0 cluster  1 rax=1044 rbx=9500
+...
+lit: cpu0 cluster 31 rax=1062 rbx=9500
 ```
 
-QEMU：
+另外已观察：
 
-```sh
-qemu/build/qemu-system-lit \
-    -M lit-soc -smp 128 \
-    -kernel build/guest/hello.elf \
-    -display none -serial stdio
-```
+- `-cpu lit,cluster-count=8`：只有 8 个簇，`%eax` 为 `0x1043..0x104a`。
+- `-M lit-soc`：默认 4 个 `model=lit` vCPU、8 GiB UMA；`-smp 2` 的
+  `info cpus` 显示 2 个 LIT vCPU。
+- 组 port I/O：32 簇执行同一条 `outb $0xE9`，debugcon 每组只收到 1 字节
+  （67 字节），不是 32 倍。
+- 组 MMIO（APIC/IPI 与设备）：cluster 0 做一次读/写，隐藏簇重放读值、
+  跳过写。trace 中 APIC ID 读 1 次、guest ICR 写 1 次、IOAPIC IOREGSEL/
+  IOWIN 各 1 次，全部 `cpu 0`，没有隐藏簇的重复事务。
+- 隐藏簇除零：32 簇里 31 个隐藏簇各触发 `#DE`，共 1240 次被
+  `sigsetjmp` 捕获，lane 0 继续跑完 200 拍，QEMU 不崩。
+- `linux-mode=on` 仍执行整个 vCPU；vCPU 是监督粒度。
 
-```text
-elf guest: boot
-hart 1: online
-graph: v 1 -> 0
-elf: ok
-```
+仍未实现：Linux 启动（APIC MMIO/IPI 组语义和 MMIO 设备组过滤已完成）。
+**不声称 Linux。**
 
-`hello` / `broadcast` / `allharts` 都是 status 13（`0x600D` 的低字节），`virtio_probe` 读到 VirtIO magic。`-kernel` 也接受 raw arm64 Linux `Image`，机器生成 DTB、加载 `-initrd`、把 DTB 放进 `x0`。
-
----
-
-## 诚实的边界
-
-- **原版 Linux 启动尚未在本仓库验证。** 平台层已门禁；产品 Linux 测试走定制镜像，直接在目标硬件上跑。
-- **不声称完整 AdvSIMD。** FP/SIMD 是兼容子集；BF16 是完整的非 SVE 子集。
-- **不重新引入 RTL/HDL。** 这个仓库保持纯 C11；QEMU 是宿主/硅片接入，不是 lane 外设。
-- **不是外设。** LIT 以 SoC 的形式接入 QEMU（machine + 128 个 vCPU），不是 PCI/MMIO “智能外设”。
-- **不用分配器。** `M` 和 `LitSoc` 都必须放在 static/global；库不做宿主 I/O。
-
----
-
-## 文档地图
+## 文档
 
 | 入口 | 内容 |
 |---|---|
-| [`docs/cn/architecture.md`](docs/cn/architecture.md) | 算法收敛理由与机器结构 |
-| [`docs/cn/isa.md`](docs/cn/isa.md) | 已实现的 A64 指令、异常、FP/SIMD/BF16 |
-| [`docs/cn/vm.md`](docs/cn/vm.md) | VM/SoC 契约、设备、门禁 |
-| [`docs/cn/qemu.md`](docs/cn/qemu.md) | QEMU SoC machine、128 vCPU、DTB/Image |
-| [`docs/en/`](docs/en/) | 英文镜像文档 |
-| [`memory/`](memory/) | 开发记忆、决策与路线 |
-| [`qemu/LIT.md`](qemu/LIT.md) | QEMU 构建与验收命令 |
+| [`docs/cn/x86-soc.md`](docs/cn/x86-soc.md) | LIT SoC 嵌套架构、三主张、QEMU x86 注册 |
+| [`docs/en/x86-soc.md`](docs/en/x86-soc.md) | English mirror |
+| [`vm/qemu-x86/README.md`](vm/qemu-x86/README.md) | QEMU x86 胶水、构建脚本与已观察闭环 |
 
----
+## 边界
 
-> **LIT 不是“把神经网络塞进 FPGA”。**
->
-> 它是一颗真正的 SoC：128 个 vCPU 共享 RAM、中断、16550 和 VirtIO；
-> 每个 vCPU 有自己的 PC、异常、MMU 和 Linux ABI。
-> 只是它每个周期都在做那件被现代 CPU 忘掉的事——**迭代**。
+- **不 vendor QEMU。** 外部 checkout 在 `build/qemu-x86/`，胶水/补丁放
+  `vm/qemu-x86/`；不要把上游 QEMU 复制进 git。
+- **不手写商品指令。** 缺指令就补 QEMU 侧或走 QEMU 回退，不加私有 opcode、
+  不做 flat table。
+- **不恢复 A64。** A64 商品层、flat table 和 A64 文档不在工作树；git 历史
+  里的旧记录不算产品路径。
+- **不加测试/探针/演示树。** 产品树只留源码和构建脚本；验证在仓库外做，
+  结果记录在 [`memory/status.md`](memory/status.md)。
+- **不把未观测的启动阶段写成已通过。** 观察到过 dev-only multiboot 闭环
+  （探针已删），它不是 Linux；Linux 由用户决定，未尝试。
+- **2.4 GHz / 614.4 GB/s 是硅片目标**，不是 C 模型或 QEMU 的实测承诺。

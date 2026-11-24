@@ -20,12 +20,12 @@ esac
 mkdir -p "$lib" "$obj"
 rm -f "$lib/liblit.a" "$shared"
 
-for unit in lit lit_soc lit_ooo; do
+for unit in lit_original; do
     cc -std=c11 -Wall -Wextra -Werror -O2 -fPIC -I"$inc" \
        -c "$src/$unit.c" -o "$obj/$unit.o"
 done
 
-ar rcs "$lib/liblit.a" "$obj/lit.o" "$obj/lit_soc.o" "$obj/lit_ooo.o"
-cc -shared "$obj/lit.o" "$obj/lit_soc.o" "$obj/lit_ooo.o" -o "$shared"
+ar rcs "$lib/liblit.a" "$obj/lit_original.o"
+cc -shared "$obj/lit_original.o" -o "$shared"
 
 printf '%s\n' "$lib/liblit.a" "$shared"

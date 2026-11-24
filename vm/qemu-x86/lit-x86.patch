@@ -1,0 +1,235 @@
+diff --git a/accel/tcg/cpu-exec.c b/accel/tcg/cpu-exec.c
+index ad94f96..fdf54b3 100644
+--- a/accel/tcg/cpu-exec.c
++++ b/accel/tcg/cpu-exec.c
+@@ -436,7 +436,11 @@ cpu_tb_exec(CPUState *cpu, TranslationBlock *itb, int *tb_exit)
+     }
+ 
+     qemu_thread_jit_execute();
+-    ret = tcg_qemu_tb_exec(cpu_env(cpu), tb_ptr);
++    if (cpu->cc->lit_exec_tb) {
++        ret = cpu->cc->lit_exec_tb(cpu, itb);
++    } else {
++        ret = tcg_qemu_tb_exec(cpu_env(cpu), tb_ptr);
++    }
+     cpu->neg.can_do_io = true;
+     qemu_plugin_disable_mem_helpers(cpu);
+     /*
+diff --git a/accel/tcg/cputlb.c b/accel/tcg/cputlb.c
+index 2d6f51b..ba6897f 100644
+--- a/accel/tcg/cputlb.c
++++ b/accel/tcg/cputlb.c
+@@ -1950,10 +1950,18 @@ static uint64_t int_ld_mmio_beN(CPUState *cpu, CPUTLBEntryFull *full,
+         this_size = 1 << this_mop;
+         this_mop |= MO_BE;
+ 
+-        r = memory_region_dispatch_read(mr, mr_offset, &val,
+-                                        this_mop, full->attrs);
+-        if (unlikely(r != MEMTX_OK)) {
+-            io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
++        if (cpu->cc->lit_mmio_read &&
++            cpu->cc->lit_mmio_read(cpu, addr, this_size, &val)) {
++            /* A hidden LIT cluster replays the group leader's read. */
++        } else {
++            r = memory_region_dispatch_read(mr, mr_offset, &val,
++                                            this_mop, full->attrs);
++            if (unlikely(r != MEMTX_OK)) {
++                io_failed(cpu, full, addr, this_size, type, mmu_idx, r, ra);
++            }
++            if (cpu->cc->lit_mmio_read_done) {
++                cpu->cc->lit_mmio_read_done(cpu, addr, this_size, val);
++            }
+         }
+         if (this_size == 8) {
+             return val;
+@@ -2490,11 +2498,16 @@ static uint64_t int_st_mmio_leN(CPUState *cpu, CPUTLBEntryFull *full,
+         this_size = 1 << this_mop;
+         this_mop |= MO_LE;
+ 
+-        r = memory_region_dispatch_write(mr, mr_offset, val_le,
+-                                         this_mop, full->attrs);
+-        if (unlikely(r != MEMTX_OK)) {
+-            io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
+-                      mmu_idx, r, ra);
++        if (cpu->cc->lit_mmio_write &&
++            cpu->cc->lit_mmio_write(cpu, addr, this_size, val_le)) {
++            /* A hidden LIT cluster does not repeat the group write. */
++        } else {
++            r = memory_region_dispatch_write(mr, mr_offset, val_le,
++                                             this_mop, full->attrs);
++            if (unlikely(r != MEMTX_OK)) {
++                io_failed(cpu, full, addr, this_size, MMU_DATA_STORE,
++                          mmu_idx, r, ra);
++            }
+         }
+         if (this_size == 8) {
+             return 0;
+diff --git a/hw/i386/meson.build b/hw/i386/meson.build
+index 436b3ce..7f83521 100644
+--- a/hw/i386/meson.build
++++ b/hw/i386/meson.build
+@@ -15,7 +15,7 @@ i386_ss.add(when: 'CONFIG_AMD_IOMMU', if_true: files('amd_iommu.c'),
+                                       if_false: files('amd_iommu-stub.c'))
+ i386_ss.add(when: 'CONFIG_I440FX', if_true: files('pc_piix.c'))
+ i386_ss.add(when: 'CONFIG_ISAPC', if_true: files('isapc.c'))
+-i386_ss.add(when: 'CONFIG_MICROVM', if_true: files('x86-common.c', 'microvm.c', 'acpi-microvm.c', 'microvm-dt.c'))
++i386_ss.add(when: 'CONFIG_MICROVM', if_true: files('x86-common.c', 'microvm.c', 'acpi-microvm.c', 'microvm-dt.c', 'lit-soc.c'))
+ i386_ss.add(when: 'CONFIG_NITRO_ENCLAVE', if_true: files('nitro_enclave.c'))
+ i386_ss.add(when: 'CONFIG_Q35', if_true: files('pc_q35.c'))
+ i386_ss.add(when: 'CONFIG_VMMOUSE', if_true: files('vmmouse.c'))
+diff --git a/include/hw/core/cpu.h b/include/hw/core/cpu.h
+index 9615051..46cb848 100644
+--- a/include/hw/core/cpu.h
++++ b/include/hw/core/cpu.h
+@@ -148,6 +148,8 @@ struct SysemuCPUOps;
+  *
+  * Represents a CPU family or model.
+  */
++struct TranslationBlock;
++
+ struct CPUClass {
+     /*< private >*/
+     DeviceClass parent_class;
+@@ -164,6 +166,16 @@ struct CPUClass {
+     int64_t (*get_arch_id)(CPUState *cpu);
+     void (*set_pc)(CPUState *cpu, vaddr value);
+     vaddr (*get_pc)(CPUState *cpu);
++    /* optional LIT cluster-group TB executor (NULL otherwise) */
++    uintptr_t (*lit_exec_tb)(CPUState *cpu, struct TranslationBlock *tb);
++    /* optional LIT group MMIO filter: leader reads/writes once, hidden
++     * clusters replay reads and skip writes (NULL on non-LIT CPUs) */
++    bool (*lit_mmio_read)(CPUState *cpu, vaddr addr, unsigned size,
++                          uint64_t *value);
++    void (*lit_mmio_read_done)(CPUState *cpu, vaddr addr, unsigned size,
++                               uint64_t value);
++    bool (*lit_mmio_write)(CPUState *cpu, vaddr addr, unsigned size,
++                           uint64_t value);
+     int (*gdb_read_register)(CPUState *cpu, GByteArray *buf, int reg);
+     int (*gdb_write_register)(CPUState *cpu, uint8_t *buf, int reg);
+     vaddr (*gdb_adjust_breakpoint)(CPUState *cpu, vaddr addr);
+diff --git a/target/i386/cpu.h b/target/i386/cpu.h
+index ee3ed5a..f459e7b 100644
+--- a/target/i386/cpu.h
++++ b/target/i386/cpu.h
+@@ -2161,6 +2161,10 @@ typedef struct CPUArchState {
+ 
+     /* Bitmap of available CPU topology levels for this CPU. */
+     DECLARE_BITMAP(avail_cpu_topo, CPU_TOPOLOGY_LEVEL__MAX);
++
++    /* LIT cluster-group back-pointer; NULL for non-LIT CPUs. */
++    void *lit_owner;
++    uint32_t lit_cluster;
+ } CPUX86State;
+ 
+ struct kvm_msrs;
+diff --git a/target/i386/meson.build b/target/i386/meson.build
+index d385eaf..582b6a2 100644
+--- a/target/i386/meson.build
++++ b/target/i386/meson.build
+@@ -1,5 +1,7 @@
+ i386_ss = ss.source_set()
+ i386_ss.add(files(
++  'lit/lit_original.c',
++  'lit/lit-x86-cpu.c',
+   'cpu.c',
+   'gdbstub.c',
+   'helper.c',
+diff --git a/target/i386/tcg/excp_helper.c b/target/i386/tcg/excp_helper.c
+index 32f2784..1e07892 100644
+--- a/target/i386/tcg/excp_helper.c
++++ b/target/i386/tcg/excp_helper.c
+@@ -96,6 +96,14 @@ void raise_interrupt2(CPUX86State *env, int intno,
+     CPUState *cs = env_cpu(env);
+     uint64_t last_pc = env->eip + env->segs[R_CS].base;
+ 
++    if (env->lit_cluster != 0 && env->lit_owner != NULL) {
++        /* A hidden LIT cluster fault is discarded; the vCPU leader
++         * handles architectural exceptions.  Land in lit_x86_exec_tb's
++         * per-cluster sigsetjmp instead of triple-faulting QEMU. */
++        cs->exception_index = -1;
++        siglongjmp(cs->jmp_env, 1);
++    }
++
+     if (!is_int) {
+         cpu_svm_check_intercept_param(env, SVM_EXIT_EXCP_BASE + intno,
+                                       error_code, retaddr);
+diff --git a/target/i386/tcg/system/misc_helper.c b/target/i386/tcg/system/misc_helper.c
+index 0c32424..9b66ca1 100644
+--- a/target/i386/tcg/system/misc_helper.c
++++ b/target/i386/tcg/system/misc_helper.c
+@@ -27,39 +27,58 @@
+ #include "exec/cputlb.h"
+ #include "tcg/helper-tcg.h"
+ #include "hw/i386/apic.h"
++#include "lit/lit-x86.h"
+ 
+ void helper_outb(CPUX86State *env, uint32_t port, uint32_t data)
+ {
++    if (lit_x86_group_out(env, port, 1, data))
++        return;
+     address_space_stb(&address_space_io, port, data,
+                       cpu_get_mem_attrs(env), NULL);
+ }
+ 
+ target_ulong helper_inb(CPUX86State *env, uint32_t port)
+ {
++    uint32_t value;
++
++    if (lit_x86_group_in(env, port, 1, &value))
++        return value;
+     return address_space_ldub(&address_space_io, port,
+                               cpu_get_mem_attrs(env), NULL);
+ }
+ 
+ void helper_outw(CPUX86State *env, uint32_t port, uint32_t data)
+ {
++    if (lit_x86_group_out(env, port, 2, data))
++        return;
+     address_space_stw(&address_space_io, port, data,
+                       cpu_get_mem_attrs(env), NULL);
+ }
+ 
+ target_ulong helper_inw(CPUX86State *env, uint32_t port)
+ {
++    uint32_t value;
++
++    if (lit_x86_group_in(env, port, 2, &value))
++        return value;
+     return address_space_lduw(&address_space_io, port,
+                               cpu_get_mem_attrs(env), NULL);
+ }
+ 
+ void helper_outl(CPUX86State *env, uint32_t port, uint32_t data)
+ {
++    if (lit_x86_group_out(env, port, 4, data))
++        return;
+     address_space_stl(&address_space_io, port, data,
+                       cpu_get_mem_attrs(env), NULL);
+ }
+ 
+ target_ulong helper_inl(CPUX86State *env, uint32_t port)
+ {
++    uint32_t value;
++
++    if (lit_x86_group_in(env, port, 4, &value))
++        return value;
+     return address_space_ldl(&address_space_io, port,
+                              cpu_get_mem_attrs(env), NULL);
+ }
+diff --git a/target/i386/tcg/tcg-cpu.c b/target/i386/tcg/tcg-cpu.c
+index 6f5dc06..75e5c99 100644
+--- a/target/i386/tcg/tcg-cpu.c
++++ b/target/i386/tcg/tcg-cpu.c
+@@ -86,8 +86,10 @@ static void x86_restore_state_to_opc(CPUState *cs,
+                                      const TranslationBlock *tb,
+                                      const uint64_t *data)
+ {
+-    X86CPU *cpu = X86_CPU(cs);
+-    CPUX86State *env = &cpu->env;
++    /* Use cpu_env() instead of the QOM X86_CPU() cast: hidden LIT
++     * cluster CPUStates are real CPUState/ArchCPU layouts, not QOM
++     * objects. */
++    CPUX86State *env = cpu_env(cs);
+     int cc_op = data[1];
+     uint64_t new_pc;
+ 
