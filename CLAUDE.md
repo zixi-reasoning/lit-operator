@@ -8,6 +8,7 @@ LIT is a discrete iteration system `S = (X, F)`, `T = (S, d)`, `A(t+1) = F(A(t))
 
 - **LIT original layer (`src/lit_original.c`, `include/lit_original.h`)**: the ISA-agnostic contribution. One `LitOriginal` is one LIT vCPU: 32 compute clusters sharing one PC and one instruction stream, one group halt/done bit, the V/F graph, the global per-cycle commit, and the weighted Hamming distance. Each `LitCluster` is a 32-slot 64-bit register file. The layer contains **no commodity instruction decoder and no hand-written instruction table**.
 - **Commodity host (`vm/qemu-x86/`, external `build/qemu-x86/`)**: QEMU for x86-64 supplies the commodity CPU struct and instruction execution. The intended QOM shape is a `LITX86CPU` subclass of `X86CPU` with 32 cluster register banks and `LitOriginal` attached. The glue must stay small; QEMU is an external source tree, not vendored.
+- **Bare-metal / parasitic boot (`vm/baremetal/`)**: two paths. (`a`) A multiboot2 `lit.elf` that GRUB loads directly; milestone 1 enters long mode, prints on serial and VGA text, parses the multiboot2 memory map, and runs the LIT V/F graph on bare metal. It has **no commodity x86 execution backend yet**. (`b`) The installed GRUB `LIT SoC` entry boots the host kernel plus a custom dracut initramfs whose `pre-pivot` hook execs LIT QEMU before pivoting into Fedora; no Fedora userspace runs, and the host kernel supplies hardware/buses. QEMU cannot be a multiboot2 payload (Linux userspace ELF with `INTERP`, glibc, syscalls).
 
 **Naming and nesting.** The product is **LIT SoC**. A LIT SoC is n LIT vCPUs; a LIT vCPU defaults to 32 compute clusters; a compute cluster is a 32-slot 64-bit register file. `cluster_count` and `vcpu_count` are runtime configuration (defaults 32 and 4). Broadcast happens only inside one vCPU, across its clusters. vCPUs have independent PCs and do not broadcast to each other. Silicon target n=128 (4,096 clusters at 32 clusters/vCPU).
 
@@ -18,6 +19,8 @@ LIT is a discrete iteration system `S = (X, F)`, `T = (S, d)`, `A(t+1) = F(A(t))
 ```sh
 ./sw/build.sh          # lib/liblit.a and lib/liblit.so from src/lit_original.c
 ./sw/clean.sh          # remove build/sw and lib/ only
+./vm/baremetal/build.sh # build/baremetal/lit.elf (multiboot2)
+./vm/baremetal/initramfs/build.sh # /boot/lit-initramfs-$(uname -r).img (parasitic QEMU)
 ./vm/qemu-x86/build.sh # copy glue + apply lit-x86.patch + build external QEMU
 ./vm/ubuntu-vnc.sh     # LIT q35 Ubuntu desktop VM (experimental), VNC + viewer
 ```
@@ -28,6 +31,7 @@ Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86
 
 - The original layer builds with `./sw/build.sh`; the product tree has no test/probe tree, no `dev/`, and no intermediate binaries.
 - **Observed QEMU x86 prototype (2026-11-24):** `-cpu lit` ran a 32-bit multiboot guest with 32 cluster `X86CPU` states; after 200 cycles cluster `%eax` values were `0x1043..0x1062`, `d=2`, and a RAM store worked. The debug probes that produced this output were removed afterwards; the evidence is recorded in `memory/status.md`, not shipped as a test.
+- **Observed bare-metal milestone 1 (2026-11-24):** a GRUB multiboot2 ISO loaded `build/baremetal/lit.elf`; it entered long mode, printed the memory map and `LIT: cycle=10000 distance=64`, then halted. The host GRUB entry `LIT SoC` now points at the parasitic kernel+initramfs path instead; Fedora remains the default. The initramfs builds and contains QEMU/libs/pc-bios, but the host reboot path is **not boot-tested** yet. There is no commodity x86 backend in the true-bare-metal stub.
 - Linux is the user's decision and is being observed manually by the user. Do not claim a Linux, Ubuntu, or desktop boot. `vm/ubuntu-vnc.sh` runs `-M q35 -cpu lit,linux-mode=on` on the LIT QEMU with VNC; it is experimental and does not by itself prove a boot.
 - Direction: `LITX86CPU` QOM subtype of `X86CPU`; full `X86CPU` hidden cluster states so helpers/TLBs are valid; one shared LIT PC per vCPU; broadcast one QEMU-translated TB to all clusters; commit the LIT graph each cycle. QOM `cluster-count`/`linux-mode`, the `lit-soc` machine, group port I/O, group MMIO (APIC/IPI and devices), and hidden exception containment are implemented. Still missing: any observed Linux boot.
 - **Reference host (measured 2026-11-24):** AMD Ryzen AI 9 HX 370 (Zen 5), 12 cores / 24 threads, 5.158 GHz max, AVX-512 + VPOPCNTDQ/BF16, 2×16 GB DDR5-5600 (~89.6 GB/s theoretical), 1 TB NVMe.
@@ -69,6 +73,7 @@ Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86
 |---|---|
 | `include/lit_original.h`, `src/lit_original.c` | ISA-agnostic LIT original layer: default 32 clusters/vCPU (configurable), shared PC/group halt, V/F graph, per-cycle commit, Hamming |
 | `sw/build.sh`, `sw/clean.sh` | C11 library build and clean |
+| `vm/baremetal/` | multiboot2 `lit.elf` stub, dracut initramfs that execs LIT QEMU, GRUB entry + installer |
 | `vm/qemu-x86/` | QEMU x86 glue, one `lit-x86.patch`, idempotent `apply.sh`, and `build.sh` |
 | `vm/ubuntu-vnc.sh` | LIT q35 Ubuntu desktop VM (experimental), `-cpu lit,linux-mode=on,group-exec=off`, SeaBIOS + direct `-kernel/-initrd`, VNC :1 + local viewer |
 | `build/qemu-x86/`, `build/qemu-x86-build/` | external QEMU v10.2.4 source and build (gitignored) |

@@ -51,18 +51,24 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 虚拟峰值，不是本机持续带宽。内存密集负载受 DRAM 限制，不能把
 614.4 GB/s 当实测。
 
-## 4. GRUB 直启（计划，未实现）
+## 4. GRUB 直启 / 寄生 QEMU（已安装，未实测重启）
 
-- 用户 2026-11-24 定的下一步：Ubuntu 装好后，改这台电脑的 GRUB，
-  直接 boot 到 QEMU/LIT SoC，不先启动 Fedora。GRUB 保持默认外观，
-  菜单项名 **LIT SoC**。
-- 最小路径：GRUB 加载最小 kernel/initramfs，由它 exec LIT QEMU
-  （`-cpu lit`，q35，12 vCPU × 32 簇），Fedora root 不参与。
-- 必须保留 Fedora 回退菜单项；改 `grub.cfg`/`grubenv` 前备份配置和
-  ESP，确认 `grub2-mkconfig` 的目标盘。这是影响开机的破坏性操作，
-  执行前要用户明确确认。
-- 旧的 multiboot2 `lit.elf` 裸金属 VMM 方案是历史，不是当前路径。
-- 当前只是规划；Linux/Ubuntu 安装仍由用户手工观察。
+- 用户 2026-11-24 要 GRUB 直接 boot 到 QEMU，不先套 Fedora。QEMU 是
+  Linux 用户态 ELF（`/lib64/ld-linux-x86-64.so.2`、syscalls），
+  multiboot2 不能直接加载；真直载需要 QEMU unikernel。
+- 已安装的 `LIT SoC` GRUB 项：宿主 `vmlinuz-6.19.10-300.fc44` +
+  `/boot/lit-initramfs-6.19.10-300.fc44.x86_64.img`。initramfs 的
+  `pre-pivot` hook 在 pivot 前 exec LIT QEMU；宿主内核供硬件/总线，
+  没有 Fedora 用户态。QEMU 2D `virtio-vga`、VNC `0.0.0.0:1`、
+  `-serial stdio`、12×32；guest RAM 默认 host `MemTotal` - 1 GiB
+  （本机 26633 MiB，`LIT_MEM` 可覆盖）；home btrfs subvol rw 挂载，
+  使用 `img/`。Fedora 仍是默认项；hook 失败会 pivot 回 Fedora。
+  **未实测重启。**
+- 真裸金属 stub 在 `build/baremetal/lit.elf`：multiboot2、long mode、
+  串口/VGA、内存图、32 簇 V/F 图 10,000 拍；无 x86 后端。
+- 改 GRUB 前先备份 `/boot/grub2/grub.cfg`，保留 Fedora 回退；安装器
+  把旧 `/etc/grub.d/40_lit_soc` 备份到 `/root` 下，避免 grub2-mkconfig
+  把备份再当菜单项。
 
 ## 5. Ubuntu 桌面 VM（LIT q35，实验性）
 

@@ -131,3 +131,26 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
 
 LIT QEMU 带 VNC 后端（GTK/SDL 未编译）；`-L` 指向
 `build/qemu-x86/pc-bios` 以找到 SeaBIOS/keymap。
+
+## 6. 裸机 / 寄生启动（2026-11-24）
+
+- 用户要求 GRUB 直接 boot 到 QEMU，不先套 Fedora。事实：QEMU 是
+  依赖 `/lib64/ld-linux-x86-64.so.2` 的 Linux 用户态 ELF，multiboot2
+  没有 Linux ABI，不能直接加载；真“multiboot2 直接 QEMU”需要 QEMU
+  unikernel 移植。
+- **寄生路径（已安装 GRUB 入口）**：GRUB 加载宿主
+  `vmlinuz-6.19.10-300.fc44.x86_64` + `/boot/lit-initramfs-*.img`
+  （155 MiB dracut）。initramfs 的 `pre-pivot` hook 在 pivot 到 Fedora
+  之前 exec LIT QEMU；宿主内核供硬件/总线，没有 Fedora 用户态。
+  QEMU 用 `-vga virtio` 2D、VNC `0.0.0.0:1`、`-serial stdio`、
+  12 vCPU × 32 簇；guest RAM 默认 host `MemTotal` - 1 GiB（本机
+  26633 MiB），`LIT_MEM` 可覆盖；home btrfs subvol 以 rw 挂载，使用 `img/` 里的
+  qcow2/ISO。Fedora 仍是默认启动项；hook 失败会继续 pivot 回 Fedora。
+  **宿主重启路径尚未实测**，不能声称已启动。
+- **真裸金属 stub（已实测）**：`vm/baremetal/build.sh` 产出
+  multiboot2 `lit.elf`；GRUB ISO 启动后进 long mode，串口打印内存图和
+  `LIT: cycle=10000 distance=64`，然后 hlt。没有商品 x86 执行后端，
+  不是可用 SoC。早期 triple fault 是 CR4 没开 OSFXSR/OSXMMEXCPT；
+  已修。
+- 旧的 `LIT SoC` stub GRUB 项已被寄生 QEMU 项替换；stub 文件仍在
+  `build/baremetal/lit.elf`，入口备份在 `/etc/grub.d` 外。
