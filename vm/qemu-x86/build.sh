@@ -15,7 +15,8 @@ if [ ! -f "$build/build.ninja" ]; then
     (cd "$build" && "$qemu/configure" \
         --target-list=x86_64-softmmu \
         --disable-werror --disable-docs --disable-gtk --disable-sdl \
-        --disable-opengl --disable-spice --disable-usb-redir \
+        --enable-opengl --enable-virglrenderer \
+        --disable-spice --disable-usb-redir \
         --disable-plugins)
 fi
 

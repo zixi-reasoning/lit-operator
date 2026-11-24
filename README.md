@@ -55,8 +55,9 @@ lane0 的栈/内核数据，导致三连故障复位（实测 GRUB 循环）。`
 8 GiB、256 GB qcow2。安装阶段用 **QEMU 默认 SeaBIOS + direct kernel**：
 `-kernel img/ubuntu-26.04.1-vmlinuz -initrd img/ubuntu-26.04.1-initrd
 -append "console=ttyS0 console=tty0" -cdrom ISO`，安装盘是
-`-drive if=virtio`；显示用 `-vga virtio`（virtio-gpu，VNC 不会像
-bochs/stdvga 那样黑屏）；没有 OVMF/pflash、没有 GRUB、没有手写
+`-drive if=virtio`；显示用 `-device virtio-vga-gl` + `-display egl-headless`
+（virtio-gpu + virgl 3D，宿主 GPU 渲染，VNC 不会像 bochs/stdvga 那样黑屏）；
+没有 OVMF/pflash、没有 GRUB、没有手写
 `-device`/bus 拓扑。默认起 VNC
 `127.0.0.1:1`（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
 `DISPLAY_MODE=vnc|none` 可关窗口。`QUIET=1` 关掉脚本说明行。

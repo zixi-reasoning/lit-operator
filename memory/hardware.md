@@ -70,8 +70,9 @@ QEMU 也放开到 12 vCPU。
 
 宿主上用 `vm/ubuntu-vnc.sh`：本仓库构建的 QEMU，
 `-M q35 -cpu lit,linux-mode=on,group-exec=off,cluster-count=32`，默认
-默认 12 vCPU × 32 簇（`VM_CPUS` 可调，4 是轻载档）、8 GiB、256 GB，TCG，**SeaBIOS + direct kernel**
+12 vCPU × 32 簇（`VM_CPUS` 可调，4 是轻载档）、8 GiB、256 GB，TCG，**SeaBIOS + direct kernel**
 （`-kernel/-initrd -append console=ttyS0 -cdrom ISO`），安装盘
-`-drive if=virtio`，VNC :1 + 本地 `vncviewer` 窗口。没有 OVMF/pflash、
-没有 GRUB、没有手写 `-device`/bus 拓扑。Linux 启动由用户手工观察，
+`-drive if=virtio`，显示 `-device virtio-vga-gl -display egl-headless`
+（virgl 3D，宿主 GPU 渲染）+ VNC :1 + 本地 `vncviewer` 窗口。没有
+OVMF/pflash、没有 GRUB、没有手写 bus 拓扑。Linux 启动由用户手工观察，
 当前不声称已启动；这不是商品 KVM 虚拟机。

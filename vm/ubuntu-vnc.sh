@@ -4,6 +4,8 @@
 # Install path: SeaBIOS + QEMU -kernel/-initrd, ISO attached with -cdrom
 # for casper.  No OVMF/pflash, no GRUB, and no hand-written -device/bus
 # topology.  After install, the same script boots the virtio disk.
+# Graphics: virtio-vga-gl renders through virgl on the host GPU; egl-headless
+# is paired with VNC so the 2D scanout reaches the viewer.
 # Default all 12 host cores as LIT vCPUs (VM_CPUS overrides), 8 GiB RAM,
 # 256 GB disk.  TCG is multi-threaded; no host frequency cap is imposed.
 set -eu
@@ -96,8 +98,8 @@ set -- "$qemu" \
     -smp "$cpus" \
     -m "$mem" \
     -drive "file=$disk,if=virtio,format=qcow2" \
-    -vga virtio \
-    -display none \
+    -device virtio-vga-gl \
+    -display egl-headless \
     -vnc "$vnc_addr:$vnc_display" \
     -rtc base=utc \
     -serial "file:$logdir/kernel-serial.log"

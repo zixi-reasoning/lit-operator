@@ -94,10 +94,17 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
 - 安装阶段用**纯 QEMU 傻瓜调用**：默认 SeaBIOS + direct kernel
   （`-kernel img/ubuntu-26.04.1-vmlinuz -initrd ... -append
   "console=ttyS0 console=tty0" -cdrom ISO`），安装盘
-  `-drive if=virtio`，显示 `-vga virtio`（virtio-gpu）；没有
-  OVMF/pflash、没有 GRUB、没有手写 `-device`/bus 拓扑。
+  `-drive if=virtio`，显示 `-device virtio-vga-gl -display egl-headless`
+  （virgl 3D，宿主 GPU 渲染）；没有 OVMF/pflash、没有 GRUB、没有手写
+  bus 拓扑。
 - 之前 `-vga std` + 只有 `console=ttyS0` 时串口登录正常但 VNC 黑屏；
   virtio-gpu + `console=tty0` 验证到 `virtio_gpu`/`fb0`/fbcon。
+- virgl 已观察：QEMU 以 `--enable-opengl --enable-virglrenderer` 重建，
+  1 vCPU/4 簇短测的 guest 日志为
+  `[drm] features: +virgl +edid`、`+context_init`、cap set id 2 v2；
+  `virtio-vga-gl` 与 `egl-headless` + VNC 同时启动无报错。
+- 宿主需要 `virglrenderer-devel`、`libepoxy-devel`（Fedora）才能构建
+  这个显示路径；`/dev/dri/renderD128` 提供渲染节点。
 - 默认 VNC `127.0.0.1:1`（端口 5901），有显示器时自动开本地
   `vncviewer` 窗口；`DISPLAY_MODE=vnc|none` 可关窗口。
 - 内核日志写 `img/kernel-serial.log`。
