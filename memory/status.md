@@ -94,25 +94,39 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
 - 安装阶段用**纯 QEMU 傻瓜调用**：默认 SeaBIOS + direct kernel
   （`-kernel img/ubuntu-26.04.1-vmlinuz -initrd ... -append
   "console=ttyS0 console=tty0" -cdrom ISO`），安装盘
-  `-drive if=virtio`，显示 `-device virtio-vga-gl -display egl-headless`
-  （virgl 3D，宿主 GPU 渲染）；没有 OVMF/pflash、没有 GRUB、没有手写
-  bus 拓扑。
+  `-drive if=virtio`，显示 `-device virtio-vga-gl,blob=on -display
+  egl-headless`（virgl 3D + blob/host-visible，宿主 GPU 渲染）。
 - 之前 `-vga std` + 只有 `console=ttyS0` 时串口登录正常但 VNC 黑屏；
   virtio-gpu + `console=tty0` 验证到 `virtio_gpu`/`fb0`/fbcon。
 - virgl 已观察：QEMU 以 `--enable-opengl --enable-virglrenderer` 重建，
   1 vCPU/4 簇短测的 guest 日志为
-  `[drm] features: +virgl +edid`、`+context_init`、cap set id 2 v2；
-  `virtio-vga-gl` 与 `egl-headless` + VNC 同时启动无报错。
-- 宿主需要 `virglrenderer-devel`、`libepoxy-devel`（Fedora）才能构建
-  这个显示路径；`/dev/dri/renderD128` 提供渲染节点。
+  `[drm] features: +virgl +edid +resource_blob +host_visible`、
+  `+context_init`、cap set id 2 v2；`virtio-vga-gl` 与
+  `egl-headless` + VNC 同时启动无报错。
+- **现代服务已接线并在 2 vCPU/4 簇短测中到 `ubuntu login:`**：
+  xHCI + USB tablet（guest 认到 QEMU USB Tablet）、virtio-net
+  （`enp0s1`，hostfwd 127.0.0.1:2222→22）、virtio-rng、virtio-balloon、
+  Intel HDA 音频（QEMU 侧 pa/PipeWire，guest 音频输出未单独验证）、
+  TPM 2.0（ACPI TPM2 + `tpm_crb`，swtpm）、virtiofs（guest
+  `discovered new tag: hostshare`，共享目录 `img/share`）、SPICE
+  （5930，含 `com.redhat.spice.0`/vdagent 通道）、QMP
+  `img/qmp.sock`、i6300esb watchdog。guest 侧还需装
+  `qemu-guest-agent`、`spice-vdagent`；共享目录用
+  `sudo mount -t virtiofs hostshare /mnt`。
+- **IOMMU 默认关闭**：`IOMMU=1` 的 1 vCPU/2 簇/1 GiB 短测里 DMAR
+  初始化成功，但随后 `Initramfs unpacking failed: write error` 并
+  `No working init found` panic；默认 `IOMMU=0`，选项保留。
+- **UEFI/GRUB 可选**：`UEFI=1` 走 OVMF pflash，`SECURE_BOOT=1` 再加
+  SMM/Secure Boot；默认仍 SeaBIOS + direct kernel。UEFI/Secure Boot
+  路径已接线但未做完整启动验证。
+- 宿主构建依赖（Fedora）：`virglrenderer-devel`、`libepoxy-devel`、
+  `pulseaudio-libs-devel`、`spice-protocol`、`spice-server-devel`、
+  `libslirp-devel`；`/dev/dri/renderD128` 提供渲染节点。
 - 默认 VNC `127.0.0.1:1`（端口 5901），有显示器时自动开本地
   `vncviewer` 窗口；`DISPLAY_MODE=vnc|none` 可关窗口。
 - 内核日志写 `img/kernel-serial.log`。
 - 第一次运行创建 `img/ubuntu-26.04.1.qcow2` 并启动安装器；`-no-reboot`
   让装完的 QEMU 退出，下一次按 virtio 磁盘启动；`--install` 强制再装。
-- UEFI/GRUB 的固件/guest PC 门仍保留在产品里（`lit_x86_firmware_pc()`：
-  `<1 MiB`、OVMF DXE/PEI、32 位 pflash），但 Ubuntu 脚本不经过它；
-  pflash 判断限制在 4 GiB 以下，避免误伤 Linux 高 canonical 内核。
 - **Linux 启动由用户手工观察，当前不声称已启动。**
 
 LIT QEMU 带 VNC 后端（GTK/SDL 未编译）；`-L` 指向

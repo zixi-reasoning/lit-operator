@@ -55,12 +55,23 @@ lane0 的栈/内核数据，导致三连故障复位（实测 GRUB 循环）。`
 8 GiB、256 GB qcow2。安装阶段用 **QEMU 默认 SeaBIOS + direct kernel**：
 `-kernel img/ubuntu-26.04.1-vmlinuz -initrd img/ubuntu-26.04.1-initrd
 -append "console=ttyS0 console=tty0" -cdrom ISO`，安装盘是
-`-drive if=virtio`；显示用 `-device virtio-vga-gl` + `-display egl-headless`
-（virtio-gpu + virgl 3D，宿主 GPU 渲染，VNC 不会像 bochs/stdvga 那样黑屏）；
-没有 OVMF/pflash、没有 GRUB、没有手写
-`-device`/bus 拓扑。默认起 VNC
+`-drive if=virtio`；显示用 `-device virtio-vga-gl,blob=on` +
+`-display egl-headless`（virtio-gpu + virgl 3D + blob/host-visible，
+宿主 GPU 渲染，VNC 不会像 bochs/stdvga 那样黑屏）。默认起 VNC
 `127.0.0.1:1`（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
 `DISPLAY_MODE=vnc|none` 可关窗口。`QUIET=1` 关掉脚本说明行。
+
+默认还接上现代机器服务：xHCI + USB tablet 绝对指针、virtio-net
+（`127.0.0.1:2222` 转发 guest 22）、virtio-rng、virtio-balloon、
+Intel HDA 音频（宿主 PulseAudio/PipeWire）、TPM 2.0（swtpm）、
+virtiofs 共享目录（tag `hostshare`）、SPICE（5930，含 clipboard/agent
+通道）、QMP（`img/qmp.sock`）、i6300esb watchdog。`UEFI=1` 可切 OVMF +
+pflash，`SECURE_BOOT=1` 再加 SMM/Secure Boot；默认仍走 SeaBIOS + direct
+kernel，避免固件慢路径。guest 里装 `qemu-guest-agent`、`spice-vdagent`
+后，关机/IP/剪贴板/动态分辨率才会真正生效；共享目录用
+`sudo mount -t virtiofs hostshare /mnt` 挂载。`IOMMU=1` 已接线，但在
+LIT 短测里触发 initramfs unpack write error + panic，默认关闭。
+`TPM=0`、`VIRTIOFS=0`、`SPICE=0`、`AUDIO=none`、`SSH_PORT=0` 可逐项关闭。
 
 内核日志写在 `img/kernel-serial.log`。装完 `-no-reboot` 让 QEMU 退出；
 下一次运行按 virtio 磁盘启动。

@@ -16,7 +16,9 @@ if [ ! -f "$build/build.ninja" ]; then
         --target-list=x86_64-softmmu \
         --disable-werror --disable-docs --disable-gtk --disable-sdl \
         --enable-opengl --enable-virglrenderer \
-        --disable-spice --disable-usb-redir \
+        --enable-pa --enable-spice \
+        --enable-slirp \
+        --disable-usb-redir \
         --disable-plugins)
 fi
 

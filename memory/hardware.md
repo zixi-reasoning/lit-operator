@@ -62,17 +62,19 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 
 ## 5. Ubuntu 桌面 VM（LIT q35，实验性）
 
-宿主性能挡（2026-11-24 晚，用户要求“猛兽出笼”，并指定 `hpc-compute`）：
-`tuned-adm profile hpc-compute`，每核 `energy_performance_preference=performance`，
-`scaling_max_freq=cpuinfo_max_freq`（Zen 5 5.158 GHz，Zen 5c 3.289 GHz），
-governor 由 tuned 设为 `performance`，不再压到 4.5 GHz / `balance_power`。
-QEMU 也放开到 12 vCPU。
+宿主性能挡：用户先要“猛兽出笼”（`hpc-compute`/EPP performance/5.158 GHz），
+2026-11-24 晚又要求 **tuned 回默认**；当前 `tuned-adm profile balanced`，
+governor `powersave`、EPP `balance_performance`、`scaling_max_freq` 仍为
+cpuinfo_max（Zen 5 5.158 GHz，Zen 5c 3.289 GHz）。QEMU 仍放开到 12 vCPU。
 
 宿主上用 `vm/ubuntu-vnc.sh`：本仓库构建的 QEMU，
 `-M q35 -cpu lit,linux-mode=on,group-exec=off,cluster-count=32`，默认
 12 vCPU × 32 簇（`VM_CPUS` 可调，4 是轻载档）、8 GiB、256 GB，TCG，**SeaBIOS + direct kernel**
 （`-kernel/-initrd -append console=ttyS0 -cdrom ISO`），安装盘
-`-drive if=virtio`，显示 `-device virtio-vga-gl -display egl-headless`
-（virgl 3D，宿主 GPU 渲染）+ VNC :1 + 本地 `vncviewer` 窗口。没有
-OVMF/pflash、没有 GRUB、没有手写 bus 拓扑。Linux 启动由用户手工观察，
-当前不声称已启动；这不是商品 KVM 虚拟机。
+`-drive if=virtio`，显示 `-device virtio-vga-gl,blob=on -display
+egl-headless`（virgl 3D，宿主 GPU 渲染）+ VNC :1 + 本地 `vncviewer` 窗口。
+默认现代服务：xHCI/USB tablet、virtio-net、rng、balloon、HDA 音频、
+TPM 2.0、virtiofs（`img/share`）、SPICE、QMP、watchdog。`UEFI=1`/
+`SECURE_BOOT=1` 可选；`IOMMU=1` 在 LIT 短测中导致 initramfs unpack
+write error + panic，默认关闭。Linux 启动由用户手工观察，当前不声称
+已启动；这不是商品 KVM 虚拟机。

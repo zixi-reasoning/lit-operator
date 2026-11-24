@@ -16,12 +16,14 @@ idempotent; a dirty or wrong-version tree fails loudly. `build.sh` then
 configures (if needed) and runs ninja.
 
 QEMU is built with `--disable-plugins` (required for hidden-cluster
-exceptions), `--enable-opengl`, and `--enable-virglrenderer` so the Ubuntu
-VM can use `virtio-vga-gl` with host GPU rendering through
-`-display egl-headless`, paired with VNC. Host build packages on Fedora:
-`virglrenderer-devel` and `libepoxy-devel`. GTK/SDL remain disabled, so
-the display is a VNC viewer. BIOS/keymaps are found via
-`-L build/qemu-x86/pc-bios`.
+exceptions), `--enable-opengl`, `--enable-virglrenderer`, `--enable-pa`,
+`--enable-spice`, and `--enable-slirp` so the Ubuntu VM can use
+`virtio-vga-gl` with host GPU rendering, HDA audio, SPICE clipboard/agent,
+and user-mode networking. `-display egl-headless` is paired with VNC.
+Host build packages on Fedora: `virglrenderer-devel`, `libepoxy-devel`,
+`pulseaudio-libs-devel`, `spice-protocol`, `spice-server-devel`, and
+`libslirp-devel`. GTK/SDL remain disabled, so the display is a VNC viewer.
+BIOS/keymaps are found via `-L build/qemu-x86/pc-bios`.
 
 ## Usage
 
