@@ -53,12 +53,16 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 
 ## 4. GRUB 直启（计划，未实现）
 
-- GRUB 黑白菜单显示 **LIT**：
-  `terminal_output console`，`menu_color_normal=white/black`，
-  `menu_color_highlight=black/white`。
-- multiboot2 加载 `lit.elf`（裸金属 VMM）；VMM 取 E820/ACPI，初始化
-  12 vCPU、8 GiB UMA、256 GB NVMe 分区，再引导 guest。
-- 不嵌套宿主系统；Linux 由用户决定，当前只是规划。
+- 用户 2026-11-24 定的下一步：Ubuntu 装好后，改这台电脑的 GRUB，
+  直接 boot 到 QEMU/LIT SoC，不先启动 Fedora。GRUB 保持默认外观，
+  菜单项名 **LIT SoC**。
+- 最小路径：GRUB 加载最小 kernel/initramfs，由它 exec LIT QEMU
+  （`-cpu lit`，q35，12 vCPU × 32 簇），Fedora root 不参与。
+- 必须保留 Fedora 回退菜单项；改 `grub.cfg`/`grubenv` 前备份配置和
+  ESP，确认 `grub2-mkconfig` 的目标盘。这是影响开机的破坏性操作，
+  执行前要用户明确确认。
+- 旧的 multiboot2 `lit.elf` 裸金属 VMM 方案是历史，不是当前路径。
+- 当前只是规划；Linux/Ubuntu 安装仍由用户手工观察。
 
 ## 5. Ubuntu 桌面 VM（LIT q35，实验性）
 
