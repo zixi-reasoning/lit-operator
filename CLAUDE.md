@@ -70,7 +70,7 @@ Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86
 | `include/lit_original.h`, `src/lit_original.c` | ISA-agnostic LIT original layer: default 32 clusters/vCPU (configurable), shared PC/group halt, V/F graph, per-cycle commit, Hamming |
 | `sw/build.sh`, `sw/clean.sh` | C11 library build and clean |
 | `vm/qemu-x86/` | QEMU x86 glue, one `lit-x86.patch`, idempotent `apply.sh`, and `build.sh` |
-| `vm/ubuntu-vnc.sh` | LIT q35 Ubuntu desktop VM (experimental), `-cpu lit,linux-mode=on`, UEFI/OVMF, VNC :1 + local viewer |
+| `vm/ubuntu-vnc.sh` | LIT q35 Ubuntu desktop VM (experimental), `-cpu lit,linux-mode=on,group-exec=off`, SeaBIOS + direct `-kernel/-initrd`, VNC :1 + local viewer |
 | `build/qemu-x86/`, `build/qemu-x86-build/` | external QEMU v10.2.4 source and build (gitignored) |
 | `memory/` | causal memory: `MEMORY.md`, `design.md`, `status.md`, `hardware.md`, `history.md` |
 | `docs/cn/x86-soc.md`, `docs/en/x86-soc.md` | LIT SoC nested architecture, three claims, QEMU x86 registration |

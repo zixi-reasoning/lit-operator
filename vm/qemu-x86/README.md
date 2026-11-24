@@ -118,8 +118,8 @@ The patch is small and covers four things:
   (`0x70000000..0x80000000`), and 32-bit pflash
   (`0xffc00000..0x100000000`) run on cluster 0 only; other guest code
   (including high-canonical Linux kernel text) is broadcast. This is a
-  board-level gate for the experimental UEFI Ubuntu VM. `LIT_X86_TRACE_HANG=1`
-  logs grouped TB PCs and hidden exceptions to `img/lit-hang.log`.
+  board-level gate retained for UEFI/GRUB use; the Ubuntu installer script
+  itself uses SeaBIOS + direct `-kernel/-initrd`, so it bypasses this gate.
 - The `lit-soc` machine subclasses microvm: default CPU type `lit`,
   default 4 LIT vCPUs, default 8 GiB UMA. `-smp N` changes the vCPU count.
   `info cpus` has shown 2 and 12 `model=lit` CPUs.

@@ -89,33 +89,24 @@ cluster 0，`cluster[31]` 是完整 `X86CPU` 隐藏簇，各自 `tlb_init`；
   （GRUB 循环）。
 - 用户已观察到 Ubuntu **图形安装器**（`group-exec=off`，4×32/8 GiB）。
 
-- 默认 4 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，12 是推荐上限）、
+- 默认 12 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，4 是轻载档）、
   8 GiB、256 GB qcow2。
-- 固件是**普通 UEFI（OVMF）**，不是 SeaBIOS；pflash CODE 只读，VARS
-  复制到 `img/ubuntu-26.04.1-vars.fd`。
-- `EFI_VERBOSE=1`（默认）写 `img/efi-serial.log`（OVMF BDS + GRUB
-  控制台）、`efi-debug.log`（release OVMF 为空）、`efi-pflash.log`、
-  `efi-qemu.log`；`EFI_VERBOSE=0` 关闭。
+- 安装阶段用**纯 QEMU 傻瓜调用**：默认 SeaBIOS + direct kernel
+  （`-kernel img/ubuntu-26.04.1-vmlinuz -initrd ... -append
+  "console=ttyS0 console=tty0" -cdrom ISO`），安装盘
+  `-drive if=virtio`，显示 `-vga virtio`（virtio-gpu）；没有
+  OVMF/pflash、没有 GRUB、没有手写 `-device`/bus 拓扑。
+- 之前 `-vga std` + 只有 `console=ttyS0` 时串口登录正常但 VNC 黑屏；
+  virtio-gpu + `console=tty0` 验证到 `virtio_gpu`/`fb0`/fbcon。
 - 默认 VNC `127.0.0.1:1`（端口 5901），有显示器时自动开本地
   `vncviewer` 窗口；`DISPLAY_MODE=vnc|none` 可关窗口。
-- 第一次运行创建 `img/ubuntu-26.04.1.qcow2` 并启动安装器；装完重启后
-  从磁盘启动。`--install` 强制再进安装器。
-- 默认 UEFI/GRUB 从 sr0 启动 ISO；`grub_platform` 是 ISO 的裸行，
-  不影响 Try/Install。之前转圈是 3.4 GB trace 写盘拖的，不是 GRUB。
-  `DIRECT=1` 才用 `img/ubuntu-26.04.1-vmlinuz` + `initrd` 通过 OVMF
-  fw_cfg 直启，作为调试兜底；ISO 仍作 CD-ROM 给 casper。
-- 固件/guest 分开：`lit_x86_firmware_pc()` 把 `<1 MiB`、OVMF DXE
-  （`0x00800000..0x00c00000`）、OVMF PEI 低端 RAM
-  （`0x70000000..0x80000000`）和 32 位 pflash（`0xFFC00000..0x100000000`）
-  留在 cluster 0；其他地址（GRUB/Linux，含 Linux 高 canonical 内核）
-  才广播到组。pflash 判断必须限制在 4 GiB 以下，否则会把
-  `0xffffffff8...` 的 Linux 内核误判成固件。
-- 根因记录：之前 32 簇卡死在 OVMF PEI 的 `0x7fef3xxx`，隐藏簇执行后
-  触发 11 次隐藏异常并让 lane0 空转；把 PEI 窗口补进固件门后，
-  1×32/2 GiB 和 2/32 簇都能到 BdsDxe + GRUB（serial ~10.9 KB）。
-- `LIT_X86_TRACE_HANG=1` 把每个组 TB 的 PC 和隐藏异常写
-  `img/lit-hang.log`，用于手工跑安装器时定位。
+- 内核日志写 `img/kernel-serial.log`。
+- 第一次运行创建 `img/ubuntu-26.04.1.qcow2` 并启动安装器；`-no-reboot`
+  让装完的 QEMU 退出，下一次按 virtio 磁盘启动；`--install` 强制再装。
+- UEFI/GRUB 的固件/guest PC 门仍保留在产品里（`lit_x86_firmware_pc()`：
+  `<1 MiB`、OVMF DXE/PEI、32 位 pflash），但 Ubuntu 脚本不经过它；
+  pflash 判断限制在 4 GiB 以下，避免误伤 Linux 高 canonical 内核。
 - **Linux 启动由用户手工观察，当前不声称已启动。**
 
-LIT QEMU 现在带 VNC 后端（GTK/SDL 仍未编译）；`-L` 指向
-`build/qemu-x86/pc-bios` 以找到 BIOS/keymap。
+LIT QEMU 带 VNC 后端（GTK/SDL 未编译）；`-L` 指向
+`build/qemu-x86/pc-bios` 以找到 SeaBIOS/keymap。

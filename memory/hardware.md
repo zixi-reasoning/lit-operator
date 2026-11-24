@@ -62,8 +62,16 @@ LIT 2^8 B/cycle × 5.158 GHz = 1,320.4 GB/s 理论
 
 ## 5. Ubuntu 桌面 VM（LIT q35，实验性）
 
+宿主性能挡（2026-11-24 晚，用户要求“猛兽出笼”，并指定 `hpc-compute`）：
+`tuned-adm profile hpc-compute`，每核 `energy_performance_preference=performance`，
+`scaling_max_freq=cpuinfo_max_freq`（Zen 5 5.158 GHz，Zen 5c 3.289 GHz），
+governor 由 tuned 设为 `performance`，不再压到 4.5 GHz / `balance_power`。
+QEMU 也放开到 12 vCPU。
+
 宿主上用 `vm/ubuntu-vnc.sh`：本仓库构建的 QEMU，
-`-M q35 -cpu lit,linux-mode=on,cluster-count=32`，默认 4 vCPU
-（`VM_CPUS` 可调，12 推荐上限）× 32 簇、8 GiB、256 GB，TCG，普通
-UEFI（OVMF）固件，VNC :1 + 本地 `vncviewer` 窗口。Linux 启动由用户
-手工观察，当前不声称已启动；这不是商品 KVM 虚拟机。
+`-M q35 -cpu lit,linux-mode=on,group-exec=off,cluster-count=32`，默认
+默认 12 vCPU × 32 簇（`VM_CPUS` 可调，4 是轻载档）、8 GiB、256 GB，TCG，**SeaBIOS + direct kernel**
+（`-kernel/-initrd -append console=ttyS0 -cdrom ISO`），安装盘
+`-drive if=virtio`，VNC :1 + 本地 `vncviewer` 窗口。没有 OVMF/pflash、
+没有 GRUB、没有手写 `-device`/bus 拓扑。Linux 启动由用户手工观察，
+当前不声称已启动；这不是商品 KVM 虚拟机。

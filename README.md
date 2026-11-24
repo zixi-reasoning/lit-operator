@@ -42,7 +42,7 @@ store。**这不是 Linux**；Linux 由用户决定，当前未尝试。产生�
 
 ```sh
 qemu-system-x86_64 -M q35 -accel tcg \
-    -cpu lit,linux-mode=on,group-exec=off,cluster-count=32 -smp 4 -m 8192 ...
+    -cpu lit,linux-mode=on,group-exec=off,cluster-count=32 -smp 12 -m 8192 ...
 ```
 
 Linux 模式用 `group-exec=off`：32 个簇仍然存在、vCPU 仍然整体监督，但标量
@@ -51,37 +51,29 @@ Linux 代码只让 leader 执行；原生 LIT guest 默认 `group-exec=on`，全
 lane0 的栈/内核数据，导致三连故障复位（实测 GRUB 循环）。`group-exec=off`
 后用户已观察到 **Ubuntu 图形安装器**。
 
-即默认 4 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，12 是推荐上限）、
-8 GiB、256 GB qcow2。固件是**普通 UEFI（OVMF）**，不是 SeaBIOS；OVMF
-变量盘在 `img/ubuntu-26.04.1-vars.fd`。默认起 VNC `127.0.0.1:1`
-（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
-`DISPLAY_MODE=vnc|none` 可关窗口。首次运行建盘并启动安装器，
-`--install` 强制再进安装器。默认走 **UEFI/GRUB 从 sr0 启动 ISO**；
-`grub_platform` 只是 ISO 的裸行，不影响 Try/Install。之前转圈是
-3.4 GB trace 写盘拖的，不是 GRUB。`DIRECT=1` 才用提取出的
-`img/ubuntu-26.04.1-vmlinuz` + `initrd` 通过 OVMF fw_cfg 直启，作为
-调试兜底；ISO 仍作 CD-ROM 给 casper。
+即默认 12 个 LIT vCPU × 32 个计算簇（`VM_CPUS` 可调，4 是轻载档）、
+8 GiB、256 GB qcow2。安装阶段用 **QEMU 默认 SeaBIOS + direct kernel**：
+`-kernel img/ubuntu-26.04.1-vmlinuz -initrd img/ubuntu-26.04.1-initrd
+-append "console=ttyS0 console=tty0" -cdrom ISO`，安装盘是
+`-drive if=virtio`；显示用 `-vga virtio`（virtio-gpu，VNC 不会像
+bochs/stdvga 那样黑屏）；没有 OVMF/pflash、没有 GRUB、没有手写
+`-device`/bus 拓扑。默认起 VNC
+`127.0.0.1:1`（端口 5901）并在有显示器时打开本地 `vncviewer` 窗口；
+`DISPLAY_MODE=vnc|none` 可关窗口。`QUIET=1` 关掉脚本说明行。
 
-要**最啰唆的 EFI 日志**（默认就开，`EFI_VERBOSE=0` 可关）：
+内核日志写在 `img/kernel-serial.log`。装完 `-no-reboot` 让 QEMU 退出；
+下一次运行按 virtio 磁盘启动。
+
+要**最啰唆的内核日志**：
 
 ```sh
-./vm/ubuntu-vnc.sh install              # 默认写全部 EFI 日志
-EFI_VERBOSE=0 QUIET=1 ./vm/ubuntu-vnc.sh install   # 安静
+./vm/ubuntu-vnc.sh install              # 默认写 img/kernel-serial.log
+QUIET=1 ./vm/ubuntu-vnc.sh install      # 安静
 ```
 
-日志：`img/efi-serial.log`（OVMF BDS + GRUB 控制台）、`efi-debug.log`
-（OVMF DEBUG；Fedora 的 release OVMF 这里是空的）、`efi-pflash.log`
-（pflash trace）和 `efi-qemu.log`（QEMU 异常/中断/复位）。
-
 这是 **TCG**：原生 LIT guest 每个 TB 广播到全部计算簇；Linux 用
-`group-exec=off`，只有 leader 执行。固件和 guest 已分开：
-`<1 MiB`、OVMF DXE（8–12 MiB）、OVMF PEI 低端 RAM（0x70000000–0x80000000）
-和 32 位 pflash（0xFFC00000–0x100000000）只在 cluster 0 执行；其他地址
-（GRUB/Linux，含高 canonical 内核）才进组。之前 32 簇卡死就是 OVMF PEI
-的 `0x7fef3xxx` 没被门住，隐藏簇执行后把 lane0 带死；补上后 1×32/2 GiB
-已到 BdsDxe + GRUB。脚本**关掉了 `one-insn-per-tb`** 换吞吐，所以 LIT 图
-按 TB 提交，不是严格的一指令一拍；原生逐指令模式仍可显式加回。**Linux
-启动正在由用户手工观察，当前不声称已启动**。
+`group-exec=off`，只有 leader 执行。UEFI/GRUB 的固件/guest PC 门仍保留
+在产品里，但 Ubuntu 脚本走 SeaBIOS + direct kernel，不经过它。
 
 ## 嵌套结构
 

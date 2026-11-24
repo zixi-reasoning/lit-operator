@@ -63,10 +63,10 @@ LIT 早期换过几次商品层，全部已删除，**不要回流**：
   无界打印在 7 秒写了 3.4 GB，直接拖死启动；验证完立刻删。
 - **先取证再怀疑盘**：`info block` 已显示 `virtio0`（qcow2）+
   `ide2-cd0`（ISO），不是盘混。
-- **Ubuntu 26.04 ISO 的 GRUB 有裸 `grub_platform` 行**，但只是报错，
-  不影响 Try/Install；默认让 UEFI/GRUB 从 sr0 启动 ISO 即可。之前
-  转圈是 3.4 GB trace 写盘拖的，不是 GRUB。`DIRECT=1` 的
-  vmlinuz/initrd 直启只作调试兜底。
+- **Ubuntu 26.04 ISO 的 GRUB 有裸 `grub_platform` 行**；UEFI/GRUB 路径
+  还要通过 emulated CD 读 109 MB 内核+initrd，很慢。Ubuntu 安装脚本
+  改为**纯 QEMU**：SeaBIOS + `-kernel/-initrd` + `-cdrom` +
+  `-drive if=virtio`，没有 OVMF/pflash/GRUB/手写 `-device` 拓扑。
 - **Linux 必须 `group-exec=off`**：32 簇共用栈/内核内存会写坏 lane0，
   三连故障回 GRUB；leader-only 才进图形安装器。
 - 用户手跑安装器时不要抢跑长 VM；只读日志、改代码、重编。
