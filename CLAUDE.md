@@ -1,78 +1,248 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This repository is **Linux LIT**: the LIT Operator project.
 
-## What this repository is
+## What it is
 
-LIT is a discrete iteration system `S = (X, F)`, `T = (S, d)`, `A(t+1) = F(A(t))`. The product is now split into two layers:
+A Python-facing compute backend. One CPython extension `.so` owns the
+machine; Python only feeds it.
 
-- **LIT original layer (`src/lit_original.c`, `include/lit_original.h`)**: the ISA-agnostic contribution. One `LitOriginal` is one LIT vCPU: 32 compute clusters sharing one PC and one instruction stream, one group halt/done bit, the V/F graph, the global per-cycle commit, and the weighted Hamming distance. Each `LitCluster` is a 32-slot 64-bit register file. The layer contains **no commodity instruction decoder and no hand-written instruction table**.
-- **Commodity host (`vm/qemu-x86/`, external `build/qemu-x86/`)**: QEMU for x86-64 supplies the commodity CPU struct and instruction execution. The intended QOM shape is a `LITX86CPU` subclass of `X86CPU` with 32 cluster register banks and `LitOriginal` attached. The glue must stay small; QEMU is an external source tree, not vendored.
-- **Direct LIT boot (`vm/baremetal/`)**: GRUB boots the host kernel plus a custom dracut initramfs whose `pre-pivot` hook execs LIT QEMU before pivoting into Fedora; no Fedora userspace runs, and the host kernel supplies hardware/buses. QEMU displays the guest through SDL/KMSDRM on the physical monitor. QEMU cannot be a multiboot2 payload (Linux userspace ELF with `INTERP`, glibc, syscalls); the old multiboot2 graph-only stub was removed as an intermediate artifact.
+- **VF state**: `V` and the wiring (`src`, `gain`, `weight`) live in the
+  same table.
+- **One tick**: snapshot `old[i] = V[i]` -> `V'[i] = old[src[i]] * gain[i]`
+  -> `d = Σ weight[i] * popcount(old[i] & ~V'[i])` -> commit `V = V'`.
+  Only the bits that turn OFF count (the strict-less reduction); a
+  self-edge or an increase contributes zero and is the natural halt.
+- **Reconnect**: writing `src`/`gain` takes effect on the next tick; the
+  write itself does not commit.
+- **Broadcast**: the same F runs over every cluster (OpenMP cluster loop).
+- **L**: the symbol width, shared by the whole VF graph; F and Hamming
+  mask to `2^L`.  One symbol is one uint64, `1 <= L <= 64`.  The slot
+  count `n` is a separate dimension (32 product slots).
 
-**Naming and nesting.** The product is **LIT SoC**. A LIT SoC is n LIT vCPUs; a LIT vCPU defaults to 32 compute clusters; a compute cluster is a 32-slot 64-bit register file. `cluster_count` and `vcpu_count` are runtime configuration (defaults 32 and 4). Broadcast happens only inside one vCPU, across its clusters. vCPUs have independent PCs and do not broadcast to each other. Silicon target n=128 (4,096 clusters at 32 clusters/vCPU).
+## The operator is brainless
 
-**2026-11-24 pivot.** The A64 functional model (former `src/lit.c` + `src/lit_soc.c`) is **deleted from the working tree**. Git history still contains it; do not restore it into the product. The old A64 QEMU accelerator, vendored `qemu/` tree, VM shell, and A64 docs stay deleted. The current direction is x86-64 commodity ISA on the x86 host, with QEMU x86 as the external CPU/SoC framework.
+CPython compiles everything to bytecode; a code unit is uniformly 16
+bits (3.11+ inline caches are 2-byte units too). One code unit is one
+LIT variable: the opcode goes straight into V, the same VF graph runs
+over every variable, and the whole stream is broadcast over **1024
+lanes**. No packing, no width search.
 
-## Build
-
-```sh
-./sw/build.sh          # lib/liblit.a and lib/liblit.so from src/lit_original.c
-./sw/clean.sh          # remove build/sw and lib/ only
-./vm/baremetal/initramfs/build.sh # /boot/lit-initramfs-$(uname -r).img (direct LIT boot)
-./vm/qemu-x86/build.sh # copy glue + apply lit-x86.patch + build external QEMU
+```python
+r = lit.operator(lambda x: x * 6)   # also fn.__code__ or co_code
+r.words, r.state, r.distances       # 16-bit variables, 1024 clusters
 ```
 
-Host requirements for the product library: a C11 compiler and `ar`. The QEMU x86 glue is built separately against the external source tree under `build/qemu-x86/` (gitignored); a full QEMU build is not part of `sw/build.sh`. The integration is one patch, `vm/qemu-x86/lit-x86.patch`; `apply.sh` copies the glue into the external tree and applies it idempotently.
+There is no classifier, no supported subset, no CPython fallback, no
+argument binding. Callable, code object and raw bytes are the same
+entry. `litmachine(..., L=...)` is the one machine interface: one
+uint64 symbol, `1 <= L <= 64`. Do not add a "which AST is supported"
+brain back, and do not add a wide multi-word machine back.
 
-## Current status and direction
+## No frame-evaluation takeover
 
-- The original layer builds with `./sw/build.sh`; the product tree has no test/probe tree, no `dev/`, and no intermediate binaries.
-- **Observed QEMU x86 prototype (2026-11-24):** `-cpu lit` ran a 32-bit multiboot guest with 32 cluster `X86CPU` states; after 200 cycles cluster `%eax` values were `0x1043..0x1062`, `d=2`, and a RAM store worked. The debug probes that produced this output were removed afterwards; the evidence is recorded in `memory/status.md`, not shipped as a test.
-- **Direct LIT boot (2026-11-24):** the host GRUB submenu `LIT SoC` has `Install from ISO in img/` and `Boot installed disk`; `lit.mode=install|disk` is passed on the kernel command line. The initramfs auto-detects the first `img/*.iso` and `img/*.qcow2`/`*.img`/`*.raw`; `img/litdisk.qcow2` is the 512 GiB target and is created by install mode if missing. Fedora remains the default. The initramfs builds and contains QEMU/libs/pc-bios/SDL/KMSDRM/qemu-img, but the host reboot path is **not boot-tested** yet.
-- Linux is the user's decision and is being observed manually by the user. Do not claim a Linux, Ubuntu, or desktop boot. The direct `LIT SoC` GRUB entry is experimental and does not by itself prove a boot.
-- Direction: `LITX86CPU` QOM subtype of `X86CPU`; full `X86CPU` hidden cluster states so helpers/TLBs are valid; one shared LIT PC per vCPU; broadcast one QEMU-translated TB to all clusters; commit the LIT graph each cycle. QOM `cluster-count`/`linux-mode`, the `lit-soc` machine, group port I/O, group MMIO (APIC/IPI and devices), and hidden exception containment are implemented. Still missing: any observed Linux boot.
-- **Reference host (measured 2026-11-24):** AMD Ryzen AI 9 HX 370 (Zen 5), 12 cores / 24 threads, 5.158 GHz max, AVX-512 + VPOPCNTDQ/BF16, 2×16 GB DDR5-5600 (~89.6 GB/s theoretical), 1 TB NVMe.
-- **Best direct-boot plan for this host:** `cluster_count = 32` per vCPU, `vcpu_count = 12`, 8 GiB UMA, **512 GB** guest disk, LIT virtual clock 2.4 GHz; the direct initramfs path gives the guest host RAM minus 1 GiB (26633 MiB). The 2^8 B/cycle × 2.4 GHz = 614.4 GB/s figure is a silicon/virtual peak; physical DDR5 is ~89.6 GB/s, so memory-heavy guests are DRAM-bound. See `docs/cn/x86-soc.md` section 9.
+Frame evaluation is CPython's internal scheduling, not the ABI. The
+final execution end has only the LIT machine as its one ABI; do not hook
+`_PyInterpreterState_SetEvalFrameFunc`, do not install a mini-evaluator,
+and do not add `takeover`/`release`/`takeover_stats`/`eval`. The
+delivered interface was rolled back on 2026-11-24 as superfluous.
 
-## Architecture invariants
+## Whole program (the main path)
 
-- **Original first, commodity second.** The LIT original layer owns group control and the graph. QEMU owns the commodity x86-64 instruction semantics. Never hand-write a commodity instruction decoder or a flat opcode table; if a form is missing, extend the QEMU side or fall back to QEMU's execution, not to a private LIT opcode.
-- **One group, one PC.** All `cluster_count` clusters of a `LitOriginal` issue every instruction. Control is group-uniform; a mixed predicate or target is divergence. There is no per-cluster PC.
-- **The graph lives in the cluster register file.** Native ABI: cluster `i` uses `r[0]=V`, `r[1]=src`, `r[2]=gain`, `r[3]=weight` through `LitClusterOps` (or the inline `cluster[]`); `V_next[i] = oldV[src[i]] * gain[i]`, committed over all 32 slots each cycle, with weighted Hamming into `distance`. In Linux mode the graph moves to the `g_*` shadow arrays so the commodity ABI is untouched. Writes to src/gain reconnect on the next cycle; no mode bit, no graph MMIO page, no host commit call.
-- **Broadcast is hard-wired inside a vCPU.** The host loop opens a cycle, issues the same commodity instruction to all 32 cluster register banks, then commits. Native guests and Linux mode both execute every cluster; the vCPU is the supervision granularity. There is no per-cluster time lock. **vCPUs do not broadcast to each other.**
-- **C11 original layer, static, no allocator.** `LitOriginal` is a small descriptor (128 bytes) whose cluster array, shadow graph, and cycle scratch are all host-supplied. The layer has no `main`, no host I/O, and no `malloc`. QEMU's executable memory, block cache, and TLB belong to QEMU and the host, not to the original layer.
-- **Counts are runtime configuration.** `LitOriginalConfig.cluster_count` sets clusters per vCPU; `LitSoc.vcpu_count` sets LIT vCPUs per SoC. Defaults are 32 and 4; the silicon target is 128 vCPUs. Never hard-code fixed-size arrays or assume a power-of-two count in the layer (slot indexing uses modulo `cluster_count`).
-- **The three phases are one foolproof loop.** `lit_original_run()` / `lit_original_step()` perform broadcast -> VF transition -> commit/Hamming in that order. A normal host calls only run/step; `cycle_begin()` / `cycle_commit()` are internal phases used by fine-grained QEMU glue, not a user programming surface.
-- **Time and RAM are host-supplied.** The original layer does not read firmware, disks, or device trees. A QEMU x86 SoC supplies RAM, devices, and time. UMA is built from **8 GiB die granules**: product baseline is one die (8 GiB); larger systems stack N dies (N × 8 GiB), and the host places MMIO outside the populated RAM range. Do not silently make one die a variable-size blob.
-- **Commodity ISA is x86-64.** The A64 word stream and the A64 flat table are deleted from the working tree. Do not add new A64 instruction semantics to the product.
+The ABI's only compute is lit; Python is the glue. The boot nanny does
+not feed the QEMU process: QEMU host code is not the guest. It starts a
+paused QEMU whose guest RAM is a shared-memory file and feeds only the
+frozen guest space: RAM + BIOS/ROM + the lit operator device in one
+compact ring machine; mapping records (guest/rom/lit-operator/clock)
+stay on the result. lit is wired into the guest hub from the ABI
+physical side as an operator device: a 64 KiB window at `0xFEBF0000`
+(kind `device`, `lit-operator`), appended after RAM+BIOS/ROM; it is
+frozen like every other mapping and never written back. The guest space
+is frozen and read-only. The only writable virtual device is
+`LITFS9qcow`, attached as a virtio block disk; QEMU's block layer does
+normal cluster writes. The init never rewrites the whole guest space or
+the whole disk. QEMU is a cyber hub: memory, devices, ABI.
 
-## QEMU x86 integration notes
+```text
+【物化后的 guest 把所有物理&虚拟设备 mapping 冻结扭结】
+     -> lit 在每个石英步上
+lit石英 = ABI石英(【物化后的 guest（一定是冻结）】)   -kvm / -tcg
+     -> 【lit 再回写到虚拟磁盘块里面】
+```
 
-- QEMU's `X86CPU` is `struct ArchCPU` with `CPUState parent_obj` followed by `CPUX86State env`. The prototype `LITX86CPU` appends `X86CPU cluster[31]` (full hidden X86CPU layouts) and `LitOriginal`.
-- Each hidden cluster has a real `CPUState` and its own TLB (`tlb_init`), so `env_cpu()`, `env_archcpu()`, and softmmu helpers are valid. This is the observed prototype path, not just a QOM registration.
-- A generic `CPUClass::lit_exec_tb` hook in `accel/tcg/cpu-exec.c` routes TB execution through `lit_x86_exec_tb`. With `one-insn-per-tb=on` the exact prototype executes one instruction per TB on lane 0 and each hidden cluster, then commits the graph. The experimental Ubuntu VM script turns that option off for throughput, so the graph commits once per TB instead of once per instruction.
-- Implemented and observed: QOM `cluster-count` (tested at 8), QOM `linux-mode`, QOM `group-exec` (default on; Linux Ubuntu script sets it off so only the leader executes scalar OS code while native LIT guests keep full-cluster broadcast), the `lit-soc` machine (default 4 vCPUs/8 GiB), group port I/O, group MMIO (APIC/IPI and IOAPIC/device transactions happen once, on cluster 0), hidden interrupt masking, and hidden exception containment. `lit` is a CPU model, not machine-locked: `-M q35 -cpu lit` works (observed with `cluster-count=8` and `-smp 2`); `lit-soc` only supplies defaults. Firmware and guest are split by PC: `<1 MiB`, OVMF DXE (`0x00800000..0x00c00000`), OVMF PEI low RAM (`0x70000000..0x80000000`), and 32-bit pflash (`0xFFC00000..0x100000000`) run on cluster 0 only; other guest code (including high-canonical Linux kernel text) is broadcast.
-- Still incomplete: any Linux boot. Linux is the user's decision.
-- Keep the glue minimal and out-of-tree: `vm/qemu-x86/` holds the C files, one `lit-x86.patch`, idempotent `apply.sh`, and `build.sh`; `build/qemu-x86/` is the external checkout. Do not copy QEMU source into the repository.
+`lit.operator` still accepts an ELF path or a live PID for debugging;
+the live-PID path feeds the whole process and is not the boot path. The
+program is not decoded.
 
-## Product boundaries
+Discrete lattice well-ordering (strict-less knot):
 
-- Keep the LIT original layer **C-only**; no RTL/HDL, Verilog/SystemVerilog, test benches, vendor board models, or a build system beyond `sw/`.
-- **Do not re-vendor QEMU.** No `qemu/` source tree, no copy of upstream QEMU in git. Use the external `build/qemu-x86/` checkout and a small glue/patch set under `vm/qemu-x86/`.
-- The old A64 QEMU accelerator, `vm/lit-vm.sh`, `vm/qemu-accel/`, and the A64 docs stay deleted. The current QEMU use is x86-64 only.
-- Do not add a test/probe/demo tree back to the product. Verification is external and its results live in `memory/status.md`; the product ships only source and build scripts.
-- Do not claim any boot stage that has not been observed with the current tree. The observed multiboot closed loop is not Linux; Linux is the user's decision.
-- `memory/` and `docs/` are documentation. `docs/cn/x86-soc.md` and `docs/en/x86-soc.md` define the current LIT SoC nested architecture; keep them, `README.md`, and this file in sync. Do not present old A64 material as current.
+```text
+|D| < 65        (64 bit positions + the final halt tick; +1 worst)
+```
 
-## Key files
+This is the natural-number guarantee when every tick only turns bits off.
+The ring placeholder is a rotation, not a strict-less knot: its d can
+stay constant forever (measured d0 = d64 = 8,689,468 on 4 MiB random
+RAM+BIOS; 298,527 on zero RAM+BIOS). `|D| < 65` does not apply to the
+ring; the bound needs the strict-less guest knot.
 
-| Path | Role |
+Observed 2026-11-24 (45 s cold-boot smoke, paused QEMU, guest-only):
+67,141,632 words (512 MiB RAM + 256 KiB BIOS), 3 mappings,
+d0 = last_d = 298,527 (ring), ~1.3 s/pass; QEMU host code not fed; QEMU
+used no CPU.
+
+## Build and run
+
+```sh
+python3 setup.py build_ext --inplace
+python3 demo.py
+```
+
+## Linux LIT boot ABI
+
+GRUB loads the host kernel plus `build/linuxlit-$kver.img`. There is no
+busybox, no dnf5, no distribution. `/init` is a Python script (the
+nanny): mount proc/sys/dev/run, decompress-time-loaded device modules via
+`finit_module`, then start a **paused** QEMU whose guest RAM is a shared
+memory file:
+
+```text
+qemu-system-x86_64 -machine q35,memory-backend=pc.ram \
+  -object memory-backend-file,id=pc.ram,size=536870912,\
+mem-path=/dev/shm/lit-guest,share=on \
+  -cpu max -accel tcg -S -smp 4 -m 512 \
+  -display none -nodefaults -nic none
+```
+
+`/lit` is the root command of the machine: the Miniconda interpreter
+itself (script, `-c`, `-m`, stdin, REPL) with `/opt/lit` on
+`PYTHONPATH`, and interactive sessions pre-import `lit`. It is not a
+separate evaluator — the file is the interpreter; only its data path
+runs through the parallel LIT machine. Anyone can run it and the LIT
+backend is always reachable.
+
+```text
+qemu-system-x86_64 -machine q35,memory-backend=pc.ram \
+  -object memory-backend-file,id=pc.ram,size=536870912,\
+mem-path=/dev/shm/lit-guest,share=on \
+  -cpu max -accel tcg -S -smp 4 -m 512 \
+  -display none -nodefaults -nic none
+```
+
+`-S` stops the CPU before the first guest instruction: TCG never
+translates or executes, so it cannot consume CPU or insert its own time.
+QEMU is only the memory/device/ABI/clock shell. `/init` feeds the guest
+RAM file + BIOS/ROM (not QEMU host code) with `feed_guest` read-only in a
+forever loop; lit is the only compute. Every boot presents exactly one
+virtual disk: `LITFS9qcow` (virtio, qcow2), and nothing else of the host;
+all other guest mappings stay frozen. `lit.mode=disk|operator` only
+labels the GRUB entry, not the storage view. The kernel/rootfs are only
+the nanny.
+`libvirt-python` is installed as an optional control plane for QEMU
+systems; the boot loop starts QEMU directly.
+
+The GRUB menu is installed by `install-grub.sh`: the stock plain
+black/white GRUB look, only the resolution changed to 1920x1080, English
+two levels — `Run LIT`, and `LIT System Selector` with `Install
+from live medium` (loopback of `live/*.iso`, path translated to GRUB's
+filesystem view) and `Boot
+existing virtual disk (LITFS9qcow)`. No background image and no theme file. The
+old `LIT SoC` menu is retired. `9qcow/LITFS9qcow` is created at make
+time: 256G qcow2, 196K on disk. It is never copied into the initramfs
+(no qcow data in the boot image). At boot `/init` mounts the host
+subvolume just long enough to bind this one file at
+`/run/lit/LITFS9qcow`, then lazily detaches the whole host tree; only
+that single file stays reachable. `/dev` is then replaced by a minimal
+static tree (null/zero/full/random/urandom/tty/console, no block
+devices), and every capability except `CAP_DAC_OVERRIDE` is dropped.
+Both menu entries (`Run LIT` and `Boot existing virtual disk`) pass the
+disk args, so the LIT machine's storage view is exactly the one qcow on
+every boot; the host's 1T disk is not reachable by path, node, or
+capability.
+
+Observed 2026-11-24 (current image, e2e cold boot with a host-disk
+simulation): 339 MB image; the nanny binds the single qcow, seals /dev,
+drops caps, starts the paused QEMU and feeds 67,149,824 words (512 MiB
+RAM + 256 KiB BIOS + 64 KiB lit operator device), 4 mappings (guest,
+rom, lit-operator, clock), d0 = last_d = 298,563, ~1.2 s/pass, stable;
+QEMU host code was never part of the image. The older 67,141,632-word /
+3-mapping / d0 = 298,527 boot used the now-retired initramfs fallback
+qcow.
+
+```sh
+./linuxLIT/build.sh             # rootfs + boot initramfs
+./linuxLIT/boot-test.sh         # QEMU cold boot (serial)
+sudo ./linuxLIT/install-grub.sh # /boot image + GRUB 'Linux LIT'
+sudo ./linuxLIT/run.sh          # chroot into the same rootfs
+```
+
+Why not start from a distro: the point is the LIT operator
+interpreter's wall clock — cross-platform bytecode plus a parallel
+compute backend — not the OS. Installing an OS is basic skill.
+
+## Layout
+
+| path | role |
 |---|---|
-| `include/lit_original.h`, `src/lit_original.c` | ISA-agnostic LIT original layer: default 32 clusters/vCPU (configurable), shared PC/group halt, V/F graph, per-cycle commit, Hamming |
-| `sw/build.sh`, `sw/clean.sh` | C11 library build and clean |
-| `vm/baremetal/` | dracut initramfs that execs LIT QEMU before pivot, SDL/KMSDRM display, GRUB entry + installer |
-| `vm/qemu-x86/` | QEMU x86 glue, one `lit-x86.patch`, idempotent `apply.sh`, and `build.sh` |
-| `build/qemu-x86/`, `build/qemu-x86-build/` | external QEMU v10.2.4 source and build (gitignored) |
-| `memory/` | causal memory: `MEMORY.md`, `design.md`, `status.md`, `hardware.md`, `history.md` |
-| `docs/cn/x86-soc.md`, `docs/en/x86-soc.md` | LIT SoC nested architecture, three claims, QEMU x86 registration |
+| `lit/_lit.c` | C machine: VF table, reconnect, Hamming, L mask, clusters, LIT bytecode VM |
+| `lit/__init__.py` | Python API: `litmachine`, `step`, `run`, bytecode assembler, `execute`; one `LitMachine` with a uint64 symbol |
+| `lit/ingest.py` | CPython 16-bit code units -> LIT variables, shift graph |
+| `lit/program.py` | ELF / live-PID debug feed; `feed_guest` freezes the compact guest space (RAM+ROM) and never writes it |
+| `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
+| `demo.py` | self-proving demo; every claim has an assertion |
+| `live/` | installer ISOs; `install-grub.sh` scans them and translates each path to GRUB's filesystem view for loopback |
+| `9qcow/` | `LITFS9qcow`: 256G qcow2, the only writable virtual disk; created by `build.sh` |
+| `linuxLIT/` | rootfs + boot initramfs + `init` + `/lit` + GRUB/chroot/boot-test scripts |
+| `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
+| `linuxLIT/install-grub.sh` | default black/white GRUB at 1920x1080, English two-level menu |
+| `DESIGN.md` | the Linux LIT design document |
+| `bin/lit` | `lit program.py` wrapper (also `python3 -m lit`) |
+
+## Invariants
+
+- The `.so` owns the machine; Python only feeds it.
+- VF struct + reconnect + Hamming are the product; everything else is
+  plumbing.
+- Python bytecode: one 16-bit code unit is one LIT variable, broadcast
+  over 1024 lanes; no width choice, no packing, no classification.
+- Whole program: the boot path feeds only the frozen guest space (guest
+  RAM shared memory + BIOS/ROM) into one 64-bit ring machine, read-only;
+  QEMU host code is never part of the image. No guest instruction
+  decoding, no AST classifier, no second compute engine.
+  `lit.operator(pid)` is a debug whole-process path, not the boot path.
+- Only `9qcow/LITFS9qcow` is virtual and writable: a 256G qcow2 attached
+  as a virtio block disk; QEMU's block layer does normal cluster writes.
+  The guest RAM/ROM/physical-device mappings are frozen; the init never
+  rewrites the whole guest space or the whole disk. The LIT machine sees
+  exactly that one file and nothing else of the host: the host
+  subvolume is bound to the single qcow file and then detached, `/dev`
+  is a minimal static tree with no host block devices, and capabilities
+  are dropped to `CAP_DAC_OVERRIDE`. No qcow copy is baked into the
+  boot image.
+- Discrete lattice: for a strict-less knot, `|D| < 65` (64 bit positions
+  + the final halt tick; +1 worst). The ring placeholder is a rotation,
+  not a strict-less knot, so its d can stay constant; do not claim the
+  bound for the ring.
+- QEMU is the paused memory/device/ABI/clock shell, not a second compute
+  engine. `-S` stops the CPU before the first guest instruction; TCG
+  never translates or executes. Its guest memory is materialized; lit is
+  the only compute. No KVM required. No distribution, no systemd, no
+  busybox, no package manager.
+- The GRUB menu is the stock default black/white GRUB at 1920x1080,
+  English two-level: `Run LIT` / `LIT System Selector`; no
+  background image and no theme file. The old `LIT SoC` menu is retired
+  by `install-grub.sh`.
+- No frame-evaluation takeover: CPython frame evaluation is the host's
+  internal scheduling; lit is the final execution ABI. Do not install
+  `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not
+  add `takeover`/`release`/`takeover_stats`/`eval` back.
+- Unsupported ideas stay out of the build; the causal record is kept
+  internally, not as a repository memo directory.
+
+## Retired x86 LIT SoC
+
+The previous QEMU/x86 LIT SoC project was removed on 2026-11-24 and its
+archive was deleted at the user's request; only the assistant's causal
+memory remains. Do not add an external memo directory back. The host
+`/boot/lit-runtime-*.img` and the GRUB `LIT SoC` entry are retired by
+`linuxLIT/install-grub.sh` when it runs.

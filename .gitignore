@@ -1,19 +1,7 @@
-# Generated output
+.linuxLIT/
 build/
-lib/
-
-# Objects and libraries
-*.o
-*.a
 *.so
-*.dylib
-
-# Build and OS noise
-*.log
-.DS_Store
-
-# Local VM images (large, host-owned, never part of the source tree).
-/img/
-
-# Editor state.
-/.vscode/
+__pycache__/
+*.egg-info/
+9qcow/
+live/*.iso

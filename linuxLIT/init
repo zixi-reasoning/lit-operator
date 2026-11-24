@@ -1,0 +1,415 @@
+#!/opt/miniconda3/bin/python
+"""Linux LIT init: the nanny.
+
+【物化后的 guest 把所有物理&虚拟设备 mapping 冻结扭结】
+     -> lit 在每个石英步上
+lit石英 = ABI石英(【物化后的 guest（一定是冻结）】)   -kvm / -tcg
+     -> 【lit 再回写到虚拟磁盘块里面】
+
+Discrete lattice well-ordering (strict-less knot):
+    |D| < 65        (64 bit positions + the final halt tick; +1 worst)
+The ring in feed_guest is a rotation, not a strict-less knot; its d can
+stay constant, so the bound is not claimed for the ring placeholder.
+
+No busybox, no dnf5, no distribution.  This script mounts the hardware
+tree, loads the device modules, starts a *paused* QEMU, and feeds only the
+guest RAM shared-memory space to the lit operator.  The QEMU host code is
+not part of the image: QEMU is a cyber hub that owns the guest memory,
+devices and ABI.  The CPU is stopped with -S before the first guest
+instruction: TCG never translates or executes, so it cannot consume CPU or
+insert its own time.
+
+Only LITFS9qcow is virtual and writable; it is attached as a virtio block
+device and QEMU's block layer does normal cluster writes.  The guest
+RAM/ROM/device mappings are frozen and fed read-only; the init never
+writes the whole guest space (no 整盘/整空间乱写).
+"""
+import code
+import ctypes
+import os
+import stat
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/opt/lit")
+import lit  # noqa: E402
+from lit.program import feed_guest, LATTICE_HALT_TICKS  # noqa: E402
+
+QEMU = "/usr/bin/qemu-system-x86_64"
+GUEST_RAM = "/dev/shm/lit-guest"
+GUEST_SIZE = 512 << 20
+QEMU_ARGS = [
+    "-machine", "q35,memory-backend=pc.ram",
+    "-object",
+    "memory-backend-file,id=pc.ram,size=%d,mem-path=%s,share=on"
+    % (GUEST_SIZE, GUEST_RAM),
+    "-cpu", "max",
+    "-accel", "tcg",        # only an accelerator object; -S keeps it idle
+    "-S",                    # CPU stopped; TCG never executes a guest insn
+    "-smp", "4",
+    "-m", "512",
+    "-display", "none",
+    "-nodefaults",
+    "-nic", "none",
+    "-no-reboot",
+]
+
+LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
+_MOUNT = LIBC.mount
+_MOUNT.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+                   ctypes.c_ulong, ctypes.c_char_p]
+_MOUNT.restype = ctypes.c_int
+_UMOUNT2 = LIBC.umount2
+_UMOUNT2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+_UMOUNT2.restype = ctypes.c_int
+# glibc does not export finit_module; go through the syscall directly.
+# __NR_finit_module is 313 on x86-64.
+_SYSCALL = LIBC.syscall
+_SYSCALL.restype = ctypes.c_long
+SYS_FINIT_MODULE = 313
+
+EBUSY = 16
+EEXIST = 17
+MS_BIND = 4096
+MS_MOVE = 8192
+MS_REMOUNT = 32
+MS_NOSUID = 2
+MS_NODEV = 4
+MS_NOEXEC = 8
+MNT_DETACH = 2
+CMDLINE = " "
+MODE = "operator"
+
+# The LIT machine's storage view is exactly one file: the 256G qcow.
+# The host filesystem is mounted only long enough to bind that one file
+# in place, then the whole host tree is detached (MNT_DETACH).  Nothing
+# else of the host disk is reachable afterwards.
+HOST_MNT = "/run/lit-host"
+DISK_VIEW = "/run/lit/LITFS9qcow"
+
+# Static /dev after sealing: no host block devices, no devtmpfs.
+DEV_NODES = (
+    ("null", 1, 3), ("zero", 1, 5), ("full", 1, 7),
+    ("random", 1, 8), ("urandom", 1, 9),
+    ("tty", 5, 0), ("console", 5, 1),
+)
+CAP_DAC_OVERRIDE = 1
+LINUX_CAPABILITY_VERSION_3 = 0x20080522
+
+
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32),
+                ("permitted", ctypes.c_uint32),
+                ("inheritable", ctypes.c_uint32)]
+
+
+def load_cmdline():
+    global CMDLINE, MODE
+    try:
+        with open("/proc/cmdline", "r", encoding="utf-8") as fh:
+            CMDLINE = " " + fh.read().strip() + " "
+    except OSError:
+        CMDLINE = " "
+    MODE = "disk" if " lit.mode=disk " in CMDLINE else "operator"
+
+
+def karg(key):
+    prefix = key + "="
+    for tok in CMDLINE.split():
+        if tok.startswith(prefix):
+            return tok[len(prefix):]
+    return None
+
+
+def _finit(fd):
+    return _SYSCALL(ctypes.c_long(SYS_FINIT_MODULE), ctypes.c_int(fd),
+                    ctypes.c_char_p(b""), ctypes.c_int(0))
+
+
+def mount(source, target, fstype, data=None, flags=0, make=True):
+    if make:
+        os.makedirs(target, exist_ok=True)
+    rc = _MOUNT(source.encode() if source else None, target.encode(),
+                fstype.encode() if fstype else None, ctypes.c_ulong(flags),
+                data.encode() if data else None)
+    if rc == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == EBUSY:
+        return True
+    print("lit: mount %s on %s: %s"
+          % (fstype or "bind", target, os.strerror(err)), flush=True)
+    return False
+
+
+def unmount(target):
+    """Lazily detach a mount and everything mounted below it."""
+    rc = _UMOUNT2(target.encode(), MNT_DETACH)
+    if rc != 0:
+        print("lit: umount %s: %s"
+              % (target, os.strerror(ctypes.get_errno())), flush=True)
+    return rc == 0
+
+
+def load_modules():
+    """Load the build-time dependency-ordered module list."""
+    try:
+        with open("/opt/lit/modules.list", "r", encoding="utf-8") as fh:
+            paths = [line.strip() for line in fh]
+    except OSError:
+        return
+    for path in paths:
+        if not path or not os.path.exists(path):
+            continue
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            if _finit(fd) != 0:
+                err = ctypes.get_errno()
+                if err != EEXIST:
+                    print("lit: module %s: %s"
+                          % (path, os.strerror(err)), flush=True)
+        finally:
+            os.close(fd)
+
+
+_DISK = None
+
+
+def wait_node(path, timeout=15.0):
+    """Block devices appear asynchronously after finit_module; wait for it."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if os.path.exists(path):
+            return True
+        time.sleep(0.02)
+    return os.path.exists(path)
+
+
+def prepare_disk():
+    """The one storage object: host 9qcow/LITFS9qcow, nothing else.
+
+    Mount the host subvolume read-write just long enough to bind the
+    single qcow *file* at DISK_VIEW, then detach the whole host tree.
+    After this the LIT machine can reach exactly one file of the host
+    disk; the rest of the 1T host filesystem is not in the namespace.
+    """
+    global _DISK
+    if _DISK is not None:
+        return _DISK
+    dev = karg("lit.diskdev")
+    fstype = karg("lit.diskfstype") or "btrfs"
+    subvol = karg("lit.disksubvol")
+    path = karg("lit.diskpath")
+    if not (dev and path):
+        raise FileNotFoundError("lit.diskdev/lit.diskpath missing")
+    if not wait_node(dev):
+        raise FileNotFoundError("block device never appeared: %s" % dev)
+    data = "subvol=%s" % subvol if subvol else None
+    if not mount(dev, HOST_MNT, fstype, data):
+        raise FileNotFoundError("cannot mount %s" % dev)
+    try:
+        candidate = HOST_MNT + path
+        if not os.path.exists(candidate):
+            raise FileNotFoundError("disk path missing: %s" % candidate)
+        os.makedirs(os.path.dirname(DISK_VIEW), exist_ok=True)
+        with open(DISK_VIEW, "ab"):
+            pass
+        if not mount(candidate, DISK_VIEW, None, flags=MS_BIND, make=False):
+            raise FileNotFoundError("cannot bind %s" % candidate)
+        # Best effort: data file, not an executable/setuid/device source.
+        mount(None, DISK_VIEW, None,
+              flags=MS_REMOUNT | MS_BIND | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+              make=False)
+        _DISK = DISK_VIEW
+    except Exception:
+        unmount(HOST_MNT)
+        _DISK = None
+        raise
+    # Detach the entire host subvolume; the bind mount above keeps only
+    # the qcow inode alive.  /host no longer exists.  If the detach
+    # fails, fail closed: never run with the host tree reachable.
+    if not unmount(HOST_MNT):
+        _DISK = None
+        raise OSError("cannot detach the host tree %s" % HOST_MNT)
+    return _DISK
+
+
+def seal_dev():
+    """Replace devtmpfs with a minimal static /dev: no host block devices.
+
+    The host has exactly one disk (the 1T NVMe the qcow lives on); after
+    sealing, /dev contains only the character devices the nanny and QEMU
+    need.  /dev/shm is a fresh tmpfs for the guest RAM file.
+    """
+    stage = "/run/dev"
+    if not mount("tmpfs", stage, "tmpfs", "mode=755"):
+        return False
+    for name, major, minor in DEV_NODES:
+        try:
+            os.mknod(os.path.join(stage, name),
+                     0o666 | stat.S_IFCHR, os.makedev(major, minor))
+        except FileExistsError:
+            pass
+    unmount("/dev")
+    if not mount(stage, "/dev", None, flags=MS_MOVE):
+        return False
+    mount("tmpfs", "/dev/shm", "tmpfs", "mode=1777")
+    print("lit: /dev sealed: %s; no host block devices"
+          % " ".join(n for n, _, _ in DEV_NODES), flush=True)
+    return True
+
+
+def drop_caps():
+    """Drop every capability except CAP_DAC_OVERRIDE (the qcow is not
+    root-owned).  No mount/module/rawio/mknod afterwards: the host tree
+    and its block device cannot be reached back into."""
+    keep = 1 << CAP_DAC_OVERRIDE
+    hdr = _CapHeader(LINUX_CAPABILITY_VERSION_3, 0)
+    data = (_CapData * 2)()
+    data[0].effective = keep
+    data[0].permitted = keep
+    if LIBC.capset(ctypes.byref(hdr), ctypes.byref(data)) != 0:
+        print("lit: capset: %s" % os.strerror(ctypes.get_errno()), flush=True)
+        return False
+    print("lit: capabilities dropped (only CAP_DAC_OVERRIDE kept)",
+          flush=True)
+    return True
+
+
+def qemu_args(disk):
+    args = list(QEMU_ARGS)
+    if disk:
+        args += ["-drive", "file=%s,if=virtio,format=qcow2" % disk]
+        print("lit: virtual disk %s (only writable virtual device)" % disk,
+              flush=True)
+    else:
+        print("lit: no disk attached (host qcow unreachable)", flush=True)
+    return args
+
+
+_OPERATOR_SHOWN = False
+
+
+def feed():
+    global _OPERATOR_SHOWN
+    t0 = time.monotonic()
+    # The guest space is frozen/read-only; only the qcow is writable,
+    # through QEMU's virtio block layer.  Never write the whole space.
+    r = feed_guest(GUEST_RAM, ticks=1, write_back=False)
+    dt = time.monotonic() - t0
+    if not _OPERATOR_SHOWN:
+        _OPERATOR_SHOWN = True
+        for m in r.mappings:
+            if m.kind == "device":
+                print("lit: operator device %s at 0x%x-0x%x (%s)"
+                      % (m.path, m.start, m.end, m.perms), flush=True)
+    print("lit: guest %d words, %d mappings, ticks=%d d0=%d last_d=%d, "
+          "%.3fs; |D|<%d only for a strict-less knot"
+          % (r.total_words, len(r.mappings), len(r.distances),
+             r.first_d, r.last_d, dt, LATTICE_HALT_TICKS),
+          flush=True)
+
+
+def nanny(disk):
+    while True:
+        try:
+            args = qemu_args(disk)
+        except Exception as exc:
+            print("lit: qemu args failed: %s" % exc, flush=True)
+            time.sleep(1.0)
+            continue
+        qemu = subprocess.Popen(
+            [QEMU] + args,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        print("lit: qemu pid %d (%s)" % (qemu.pid, " ".join(args)),
+              flush=True)
+        for _ in range(500):
+            if os.path.exists(GUEST_RAM) and os.path.getsize(GUEST_RAM):
+                break
+            if qemu.poll() is not None:
+                break
+            time.sleep(0.01)
+        try:
+            while qemu.poll() is None:
+                if not os.path.exists(GUEST_RAM):
+                    time.sleep(0.1)
+                    continue
+                feed()
+                time.sleep(1.0)
+        except Exception as exc:            # QEMU vanished or /proc denied
+            print("lit: feed stopped: %s" % exc, flush=True)
+        finally:
+            if qemu.poll() is None:
+                qemu.terminate()
+                try:
+                    qemu.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    qemu.kill()
+                    qemu.wait()
+        print("lit: qemu exited; restarting", flush=True)
+        time.sleep(1.0)
+
+
+def main():
+    os.environ["TERM"] = "linux"
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    mount(None, "/proc", "proc")
+    mount(None, "/sys", "sysfs")
+    mount("devtmpfs", "/dev", "devtmpfs")
+    mount("devpts", "/dev/pts", "devpts")
+    mount("tmpfs", "/dev/shm", "tmpfs", "mode=1777")
+    mount("tmpfs", "/run", "tmpfs", "mode=755")
+    mount("tmpfs", "/tmp", "tmpfs", "mode=1777")
+    try:
+        os.symlink("../run", "/var/run")
+    except FileExistsError:
+        pass
+    load_cmdline()
+    load_modules()
+    print("\nLinux LIT", flush=True)
+    print("ABI: lit only (python bytecode L=16, whole program L=64)",
+          flush=True)
+    print("mode: %s; guest RAM/ROM/device mappings frozen/read-only; "
+          "only LITFS9qcow is virtual and writable" % MODE, flush=True)
+    print("nanny: qemu paused (-S), guest RAM at %s (%d MiB); "
+          "QEMU host code is not fed" % (GUEST_RAM, GUEST_SIZE >> 20),
+          flush=True)
+    print("lattice: |D| < %d for a strict-less knot; the ring placeholder "
+          "is a rotation, not that knot" % LATTICE_HALT_TICKS, flush=True)
+    disk = None
+    try:
+        disk = prepare_disk()
+        print("lit: storage view is exactly %s; host tree detached"
+              % disk, flush=True)
+    except Exception as exc:
+        print("lit: NO DISK: %s" % exc, flush=True)
+    seal_dev_ok = seal_dev()
+    caps_ok = drop_caps()
+    if not (seal_dev_ok and caps_ok):
+        print("lit: isolation incomplete; qemu is NOT started", flush=True)
+        while True:
+            time.sleep(3600)
+    nanny(disk)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nlit: interrupted; python REPL", flush=True)
+        code.interact(local={"lit": lit})
+    except BaseException:
+        # PID 1 must not exit: the kernel panics.  Report and stay alive.
+        import traceback
+        traceback.print_exc()
+        print("lit: init failed; staying alive", flush=True)
+        while True:
+            time.sleep(3600)

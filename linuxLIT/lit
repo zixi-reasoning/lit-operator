@@ -1,0 +1,22 @@
+#!/opt/miniconda3/bin/python
+"""The /lit root command: the machine's Python wired to the LIT backend.
+
+It is the Miniconda interpreter itself: same binary, same behavior
+(script file, -c, -m, stdin, interactive REPL).  /opt/lit is on
+PYTHONPATH, so `import lit` always reaches the C machine; interactive
+sessions pre-import it through PYTHONSTARTUP.  It is not a separate
+evaluator: only the data path runs through the parallel LIT machine.
+
+Anyone on the machine can run /lit; it is the exposed compute backend.
+"""
+import os
+import sys
+
+LIT = "/opt/lit"
+PYTHON = "/opt/miniconda3/bin/python"
+
+path = os.environ.get("PYTHONPATH")
+os.environ["PYTHONPATH"] = LIT if not path else LIT + ":" + path
+os.environ.setdefault("PYTHONDONTWRITEBYTECODE", "1")
+os.environ.setdefault("PYTHONSTARTUP", LIT + "/litstartup.py")
+os.execv(PYTHON, [PYTHON] + sys.argv[1:])

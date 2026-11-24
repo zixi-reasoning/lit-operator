@@ -1,0 +1,36 @@
+"""lit operator: one Python bytecode opcode, or one whole program.
+
+CPython code: a 16-bit code unit is one LIT variable; the same VF graph
+runs over every variable and is broadcast over LANES clusters.  There is
+no classifier, no supported subset, no fallback, and no width decision.
+
+Whole program: an ELF path or a live PID is read as raw mappings, without
+any guest instruction logic.  The bytes are shattered into 64-bit LIT
+variables and fed to one isolated machine; the mapping/clock records stay
+on the result.
+
+    r = lit.operator(lambda x: x * 6)   # Python bytecode
+    r = lit.operator("/bin/true")       # ELF PT_LOAD image
+    r = lit.operator(pid)               # live process mappings + clock
+    r.words, r.state, r.distances, r.mappings
+"""
+import os
+
+from .ingest import IngestResult, L, ingest
+from .program import program
+
+__all__ = ["operator", "OperatorResult", "L"]
+
+LANES = 1024  # the Python-bytecode broadcast: same F over 1024 clusters
+
+
+def operator(obj, ticks=1):
+    """Callable/code/bytes, ELF path, or live PID -> LIT machine result."""
+    if isinstance(obj, int) and not isinstance(obj, bool):
+        return program(obj, ticks=ticks)
+    if isinstance(obj, (str, os.PathLike)):
+        return program(os.fspath(obj), ticks=ticks)
+    return ingest(obj, ticks=ticks, clusters=LANES)
+
+
+OperatorResult = IngestResult

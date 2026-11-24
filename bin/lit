@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run the LIT machine on a Python file: lit program.py
+self=$(readlink -f "$0")
+repo=$(CDPATH= cd -- "$(dirname -- "$self")/.." && pwd)
+PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m lit "$@"
