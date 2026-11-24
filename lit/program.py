@@ -34,6 +34,7 @@ import time
 from collections import namedtuple
 
 from . import LitMachine
+from ._lit import ring_tick
 from .ingest import IngestResult
 
 __all__ = ["program", "feed_guest", "Mapping", "LATTICE_HALT_TICKS",
@@ -205,8 +206,9 @@ def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False):
     space is frozen: all physical/virtual device mappings are read-only.
     lit itself is the operator device on the ABI physical side of the
     guest hub; nothing writes its window.  The only writable virtual
-    device is the LITFS9qcow disk attached to QEMU; its writes go
-    through QEMU's block layer, never a whole-space rewrite.
+    device is LITFS9.img, a raw ext4 file attached to QEMU with
+    format=raw; its writes go through QEMU's block layer, never a
+    whole-space rewrite.
     ``write_back`` defaults False and is not used by the boot nanny.
 
     For a strict-less knot the discrete lattice well-ordering gives
@@ -229,25 +231,25 @@ def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False):
         acc = mmap.ACCESS_WRITE if write_back else mmap.ACCESS_READ
         mm = mmap.mmap(fd, ram_size, access=acc)
         try:
-            # ABI physical side: RAM, BIOS/ROM, then the lit operator
-            # device window, one compact space.
+            # space is the compact ABI image: RAM, BIOS/ROM, then the lit
+            # operator device.  The ring graph is forward (slot i reads
+            # slot i-1), so the tick is an in-place backward walk over
+            # this very image: one uint64 array, no snapshot copy and no
+            # src/gain/weight tables.  A guest of G bytes costs G.
             n = (ram_size + len(rom) + LIT_OP_SIZE) // WORD
             op = lit_operator_window(n)
             space = bytearray(n * WORD)
-            space[:ram_size] = mm[:]
+            space[:ram_size] = mm
             space[ram_size:ram_size + len(rom)] = rom
             space[ram_size + len(rom):] = op
-            m = LitMachine(memoryview(space).cast("Q"), n=n, L=64,
-                           clusters=1)
-            m._ring()
+            view = memoryview(space)
             distances = []
             for _ in range(ticks):
-                d = m.step()[0]
+                d = ring_tick(view, L=64, wrap=True)
                 distances.append(d)
                 if d == 0:
                     break
             if write_back:
-                m._copy_v(memoryview(space))
                 mm[:ram_size] = space[:ram_size]
                 mm.flush()
         finally:

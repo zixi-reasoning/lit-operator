@@ -1,9 +1,10 @@
 #!/bin/bash
-# Enter the Linux LIT rootfs and run the LIT demo.
+# Enter the Linux LIT rootfs and run the /lit interpreter.
 #
 # /proc, /dev, /sys, /run and /tmp are bind-mounted from the host; the
-# rootfs has no init of its own.  /run carries the host's libvirt sockets,
-# so libvirt-python inside the LIT rootfs can control the host's systems.
+# rootfs has no init of its own.  Without arguments this is the /lit
+# REPL (PYTHONSTARTUP pre-imports lit); with a script or -c it is the
+# same interpreter over that program.
 set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -32,4 +33,4 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sudo chroot "$rootfs" /opt/miniconda3/bin/python -B /opt/lit/demo.py "$@"
+sudo chroot "$rootfs" /lit "$@"

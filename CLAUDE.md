@@ -54,14 +54,22 @@ not feed the QEMU process: QEMU host code is not the guest. It starts a
 paused QEMU whose guest RAM is a shared-memory file and feeds only the
 frozen guest space: RAM + BIOS/ROM + the lit operator device in one
 compact ring machine; mapping records (guest/rom/lit-operator/clock)
-stay on the result. lit is wired into the guest hub from the ABI
-physical side as an operator device: a 64 KiB window at `0xFEBF0000`
-(kind `device`, `lit-operator`), appended after RAM+BIOS/ROM; it is
-frozen like every other mapping and never written back. The guest space
-is frozen and read-only. The only writable virtual device is
-`LITFS9qcow`, attached as a virtio block disk; QEMU's block layer does
-normal cluster writes. The init never rewrites the whole guest space or
-the whole disk. QEMU is a cyber hub: memory, devices, ABI.
+stay on the result. The guest is sized to the machine: `MemTotal - 3
+GiB` (`lit.guest=NG` overrides), and QEMU gets one vCPU per physical
+core. The ring is forward (slot i reads slot i-1), so the boot tick is
+an in-place backward walk over the guest image itself: one uint64
+array, no snapshot, no src/gain/weight tables. `ring_tick` computes
+`d = Σ popcount(old & ~next)` — the binary strict less, never `<=`.
+lit is wired into the guest hub from the ABI physical side as an
+operator device: a 64 KiB window at `0xFEBF0000` (kind `device`,
+`lit-operator`), appended after RAM+BIOS/ROM; it is frozen like every
+other mapping and never written back. The only writable virtual device
+is `LITFS9.img`, a **raw sparse ext4 file** attached as virtio with
+`format=raw`; QEMU's block layer does normal writes. There is no qcow2
+layer anywhere and no second system on the physical disk. The init
+never rewrites the whole guest space or the whole virtual disk.
+
+QEMU is a cyber hub: memory, devices, ABI.
 
 ```text
 【物化后的 guest 把所有物理&虚拟设备 mapping 冻结扭结】
@@ -80,99 +88,93 @@ Discrete lattice well-ordering (strict-less knot):
 |D| < 65        (64 bit positions + the final halt tick; +1 worst)
 ```
 
-This is the natural-number guarantee when every tick only turns bits off.
-The ring placeholder is a rotation, not a strict-less knot: its d can
-stay constant forever (measured d0 = d64 = 8,689,468 on 4 MiB random
-RAM+BIOS; 298,527 on zero RAM+BIOS). `|D| < 65` does not apply to the
-ring; the bound needs the strict-less guest knot.
+This is the natural-number guarantee when every tick only turns bits
+off. The ring placeholder is a rotation, not a strict-less knot: its d
+can stay constant forever (measured d0 = d64 = 8,689,468 on 4 MiB
+random RAM+BIOS; 298,527 on zero RAM+BIOS). `|D| < 65` does not apply to
+the ring; the bound needs the strict-less guest knot.
 
-Observed 2026-11-24 (45 s cold-boot smoke, paused QEMU, guest-only):
-67,141,632 words (512 MiB RAM + 256 KiB BIOS), 3 mappings,
-d0 = last_d = 298,527 (ring), ~1.3 s/pass; QEMU host code not fed; QEMU
-used no CPU.
-
-## Build and run
+## Build, install, run
 
 ```sh
-python3 setup.py build_ext --inplace
-python3 demo.py
+./linuxLIT/build.sh              # rootfs + install initramfs
+sudo ./linuxLIT/install-grub.sh  # GRUB: "Install LIT (erase this disk)"
+# reboot, pick the entry, type ERASE; the installer writes LIT to the
+# whole disk and reboots into it.  After that the disk has no Fedora,
+# no busybox, no qcow2: one ESP and one ext4 LIT root.
 ```
 
-## Linux LIT boot ABI
+## Linux LIT installed machine
 
-GRUB loads the host kernel plus `build/linuxlit-$kver.img`. There is no
-busybox, no dnf5, no distribution. `/init` is a Python script (the
-nanny): mount proc/sys/dev/run, decompress-time-loaded device modules via
-`finit_module`, then start a **paused** QEMU whose guest RAM is a shared
-memory file:
+The installed disk has exactly two partitions:
 
 ```text
-qemu-system-x86_64 -machine q35,memory-backend=pc.ram \
-  -object memory-backend-file,id=pc.ram,size=536870912,\
-mem-path=/dev/shm/lit-guest,share=on \
-  -cpu max -accel tcg -S -smp 4 -m 512 \
-  -display none -nodefaults -nic none
+p1   1 GiB vfat   LITEFI   -> /boot/efi   (GRUB EFI, BOOTX64.EFI)
+p2   the rest     ext4     -> /           (LIT rootfs)
+     /boot/vmlinuz-$kver
+     /boot/linuxlit-$kver.img     (boot initramfs, made at install time)
+     /var/lit/LITFS9.img          (raw sparse ext4, the one virtio disk)
 ```
 
-`/lit` is the root command of the machine: the Miniconda interpreter
-itself (script, `-c`, `-m`, stdin, REPL) with `/opt/lit` on
-`PYTHONPATH`, and interactive sessions pre-import `lit`. It is not a
-separate evaluator — the file is the interpreter; only its data path
-runs through the parallel LIT machine. Anyone can run it and the LIT
-backend is always reachable.
+The final GRUB menu has one entry, `Run LIT`:
 
 ```text
-qemu-system-x86_64 -machine q35,memory-backend=pc.ram \
-  -object memory-backend-file,id=pc.ram,size=536870912,\
-mem-path=/dev/shm/lit-guest,share=on \
-  -cpu max -accel tcg -S -smp 4 -m 512 \
-  -display none -nodefaults -nic none
+linux /boot/vmlinuz-$kver root=PARTUUID=... ro \
+      console=tty0 loglevel=7 sysrq=0 init=/init
+initrd /boot/linuxlit-$kver.img
 ```
 
-`-S` stops the CPU before the first guest instruction: TCG never
-translates or executes, so it cannot consume CPU or insert its own time.
-QEMU is only the memory/device/ABI/clock shell. `/init` feeds the guest
-RAM file + BIOS/ROM (not QEMU host code) with `feed_guest` read-only in a
-forever loop; lit is the only compute. Every boot presents exactly one
-virtual disk: `LITFS9qcow` (virtio, qcow2), and nothing else of the host;
-all other guest mappings stay frozen. `lit.mode=disk|operator` only
-labels the GRUB entry, not the storage view. The kernel/rootfs are only
-the nanny.
-`libvirt-python` is installed as an optional control plane for QEMU
-systems; the boot loop starts QEMU directly.
+The boot initramfs is generated by the installer from the installed
+rootfs (`cpio | zstd`), so disk and initramfs are the same bits by
+construction; there is no separate image to drift.
 
-The GRUB menu is installed by `install-grub.sh`: the stock plain
-black/white GRUB look, only the resolution changed to 1920x1080, English
-two levels — `Run LIT`, and `LIT System Selector` with `Install
-from live medium` (loopback of `live/*.iso`, path translated to GRUB's
-filesystem view) and `Boot
-existing virtual disk (LITFS9qcow)`. No background image and no theme file. The
-old `LIT SoC` menu is retired. `9qcow/LITFS9qcow` is created at make
-time: 256G qcow2, 196K on disk. It is never copied into the initramfs
-(no qcow data in the boot image). At boot `/init` mounts the host
-subvolume just long enough to bind this one file at
-`/run/lit/LITFS9qcow`, then lazily detaches the whole host tree; only
-that single file stays reachable. `/dev` is then replaced by a minimal
-static tree (null/zero/full/random/urandom/tty/console, no block
-devices), and every capability except `CAP_DAC_OVERRIDE` is dropped.
-Both menu entries (`Run LIT` and `Boot existing virtual disk`) pass the
-disk args, so the LIT machine's storage view is exactly the one qcow on
-every boot; the host's 1T disk is not reachable by path, node, or
-capability.
+`/init` is a Miniconda CPython script and PID 1 (the lit machine itself
+is the C extension). Three stages in one file:
 
-Observed 2026-11-24 (current image, e2e cold boot with a host-disk
-simulation): 339 MB image; the nanny binds the single qcow, seals /dev,
-drops caps, starts the paused QEMU and feeds 67,149,824 words (512 MiB
-RAM + 256 KiB BIOS + 64 KiB lit operator device), 4 mappings (guest,
-rom, lit-operator, clock), d0 = last_d = 298,563, ~1.2 s/pass, stable;
-QEMU host code was never part of the image. The older 67,141,632-word /
-3-mapping / d0 = 298,527 boot used the now-retired initramfs fallback
-qcow.
+- **install**: kernel line `lit.install=DEV` -> `install.py` partitions
+  the whole disk, copies the rootfs, generates the boot initramfs,
+  creates `/var/lit/LITFS9.img`, installs GRUB (`--removable` plus an
+  efibootmgr `Linux LIT` entry), writes the one-entry grub.cfg, reboots.
+  One `ERASE` confirmation is required before any write.
+- **early** (boot initramfs): `root=PARTUUID=...` -> load nvme, mount
+  the root, move /proc /sys /dev /run /tmp over, chroot, exec the
+  installed `/init` with `LIT_ROOTED=1`.
+- **system** (disk root): mount the hardware tree, load modules, start
+  a paused QEMU (`-S`; TCG never executes), feed only the frozen guest
+  space to lit forever.
+
+Boot input is not read. `/init` ignores SIGINT/SIGQUIT/SIGTSTP/SIGHUP/
+SIGTERM, QEMU runs in its own session with stdin closed, and the kernel
+line carries `sysrq=0`: a key pressed at boot cannot leave the nanny.
+
+`/lit` is the root command: the Miniconda interpreter itself (script,
+`-c`, `-m`, stdin, REPL) with `/opt/lit` on `PYTHONPATH`, interactive
+sessions pre-import `lit`. The file is the interpreter; only its data
+path runs through the parallel LIT machine.
+
+The only writable virtual device is `/var/lit/LITFS9.img`: raw sparse
+ext4 (at most 256G, sized to the disk), attached as virtio with
+`format=raw`. QEMU's block layer writes the file directly; the guest
+RAM/ROM/device mappings stay frozen and are fed read-only.
+
+The installer image (`build/linuxlit-install-$kver.img`) carries the
+whole rootfs plus the kernel, `install.py`, parted/mkfs/rsync/cpio/
+zstd/grub2 tools. It runs from RAM only; nothing of the old system is
+read. The installed machine keeps the source tree at `/opt/lit/repo`.
+
+Observed 2026-11-24 (paused QEMU, guest-only, 512 MiB RAM at the time):
+67,149,824 words, 4 mappings (guest, rom, lit-operator, clock), d0 =
+last_d = 298,563 (ring), ~1.2 s/pass, stable. QEMU host code is never
+fed; QEMU uses no CPU. The ring d is dominated by BIOS/ROM + the
+operator window, so zero RAM does not raise it. 2026-11-25: `ring_tick`
+matches the snapshot reference at every block size and L=16; a 256 MiB
+image (33,595,392 words) ticks in ~0.15 s. The default guest on this
+29 GiB machine is 26 GiB (3.49G words).
 
 ```sh
-./linuxLIT/build.sh             # rootfs + boot initramfs
-./linuxLIT/boot-test.sh         # QEMU cold boot (serial)
-sudo ./linuxLIT/install-grub.sh # /boot image + GRUB 'Linux LIT'
+./linuxLIT/build.sh             # rootfs + install initramfs
+./linuxLIT/boot-test.sh         # QEMU install smoke on a scratch disk
+sudo ./linuxLIT/install-grub.sh # GRUB entry on the current Fedora
 sudo ./linuxLIT/run.sh          # chroot into the same rootfs
 ```
 
@@ -184,19 +186,21 @@ compute backend — not the OS. Installing an OS is basic skill.
 
 | path | role |
 |---|---|
-| `lit/_lit.c` | C machine: VF table, reconnect, Hamming, L mask, clusters, LIT bytecode VM |
+| `lit/_lit.c` | C machine: VF table, reconnect, Hamming, L mask, clusters, LIT bytecode VM, forward in-place `ring_tick` |
 | `lit/__init__.py` | Python API: `litmachine`, `step`, `run`, bytecode assembler, `execute`; one `LitMachine` with a uint64 symbol |
 | `lit/ingest.py` | CPython 16-bit code units -> LIT variables, shift graph |
 | `lit/program.py` | ELF / live-PID debug feed; `feed_guest` freezes the compact guest space (RAM+ROM) and never writes it |
 | `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
-| `demo.py` | self-proving demo; every claim has an assertion |
-| `live/` | installer ISOs; `install-grub.sh` scans them and translates each path to GRUB's filesystem view for loopback |
-| `9qcow/` | `LITFS9qcow`: 256G qcow2, the only writable virtual disk; created by `build.sh` |
-| `linuxLIT/` | rootfs + boot initramfs + `init` + `/lit` + GRUB/chroot/boot-test scripts |
+| `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny |
+| `linuxLIT/install.py` | whole-disk installer: GPT, ext4, rootfs, GRUB, reboot |
+| `linuxLIT/build.sh` | rootfs + install initramfs |
+| `linuxLIT/install-grub.sh` | adds `Install LIT (erase this disk)` to the current GRUB |
+| `linuxLIT/boot-test.sh` | QEMU installer smoke test on a scratch disk |
+| `linuxLIT/run.sh` | chroot into the rootfs and run the demo |
 | `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
-| `linuxLIT/install-grub.sh` | default black/white GRUB at 1920x1080, English two-level menu |
+| `litfs/` | `LITFS9.img`: raw sparse ext4, the dev template virtual disk; the installed machine creates `/var/lit/LITFS9.img` itself |
+| `live/` | ISO images kept for recovery; `install-grub.sh` does not touch them |
 | `DESIGN.md` | the Linux LIT design document |
-| `bin/lit` | `lit program.py` wrapper (also `python3 -m lit`) |
 
 ## Invariants
 
@@ -206,32 +210,42 @@ compute backend — not the OS. Installing an OS is basic skill.
 - Python bytecode: one 16-bit code unit is one LIT variable, broadcast
   over 1024 lanes; no width choice, no packing, no classification.
 - Whole program: the boot path feeds only the frozen guest space (guest
-  RAM shared memory + BIOS/ROM) into one 64-bit ring machine, read-only;
-  QEMU host code is never part of the image. No guest instruction
-  decoding, no AST classifier, no second compute engine.
-  `lit.operator(pid)` is a debug whole-process path, not the boot path.
-- Only `9qcow/LITFS9qcow` is virtual and writable: a 256G qcow2 attached
-  as a virtio block disk; QEMU's block layer does normal cluster writes.
-  The guest RAM/ROM/physical-device mappings are frozen; the init never
-  rewrites the whole guest space or the whole disk. The LIT machine sees
-  exactly that one file and nothing else of the host: the host
-  subvolume is bound to the single qcow file and then detached, `/dev`
-  is a minimal static tree with no host block devices, and capabilities
-  are dropped to `CAP_DAC_OVERRIDE`. No qcow copy is baked into the
-  boot image.
+  RAM shared memory + BIOS/ROM + the lit operator device) into one
+  64-bit ring machine, read-only; QEMU host code is never part of the
+  image. No guest instruction decoding, no AST classifier, no second
+  compute engine. `lit.operator(pid)` is a debug whole-process path,
+  not the boot path.
+- The boot ring is forward and in place: one uint64 array is the guest
+  image, `next[i] = V[i-1]`, `d = Σ popcount(V[i] & ~next[i])` — the
+  binary strict less, never `<=`. No snapshot array and no
+  src/gain/weight tables on this path. Guest RAM is `MemTotal - 3 GiB`
+  (`lit.guest=NG` overrides) and `-smp` is the physical core count.
+- The installed disk is LIT only: one 1 GiB vfat ESP with GRUB and one
+  ext4 root with the LIT rootfs, kernel and boot initramfs. No Fedora,
+  no distribution, no package manager, no busybox, no second system.
+- Storage: exactly one writable virtual device, `/var/lit/LITFS9.img`,
+  a raw sparse ext4 file attached as virtio `format=raw`; no qcow2,
+  no image metadata layer, no host filesystem bind. Guest RAM/ROM/
+  device mappings are frozen; the init never rewrites the whole guest
+  space or the whole virtual disk.
+- Installation runs once, from RAM, from the install initramfs
+  (`lit.install=DEV`), with a typed `ERASE` confirmation; it writes the
+  whole disk and reboots. The boot initramfs is generated from the
+  installed rootfs, so there is no second image to keep in sync.
+- Boot input is locked: `/init` ignores SIGINT/SIGQUIT/SIGTSTP/SIGHUP/
+  SIGTERM, QEMU has no controlling tty and stdin is closed, and the
+  kernel line carries `sysrq=0`. A key at boot cannot leave the nanny.
 - Discrete lattice: for a strict-less knot, `|D| < 65` (64 bit positions
   + the final halt tick; +1 worst). The ring placeholder is a rotation,
   not a strict-less knot, so its d can stay constant; do not claim the
   bound for the ring.
 - QEMU is the paused memory/device/ABI/clock shell, not a second compute
   engine. `-S` stops the CPU before the first guest instruction; TCG
-  never translates or executes. Its guest memory is materialized; lit is
-  the only compute. No KVM required. No distribution, no systemd, no
-  busybox, no package manager.
-- The GRUB menu is the stock default black/white GRUB at 1920x1080,
-  English two-level: `Run LIT` / `LIT System Selector`; no
-  background image and no theme file. The old `LIT SoC` menu is retired
-  by `install-grub.sh`.
+  never translates or executes. Its guest memory is materialized; lit
+  is the only compute. No KVM required.
+- The final GRUB menu is one entry, `Run LIT`, default 0, 3 s timeout;
+  the installer writes it. The current Fedora's GRUB only carries an
+  additional install entry; its look is not managed by this project.
 - No frame-evaluation takeover: CPython frame evaluation is the host's
   internal scheduling; lit is the final execution ABI. Do not install
   `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not

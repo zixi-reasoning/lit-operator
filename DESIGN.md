@@ -143,26 +143,18 @@ RETURN
 
 ## 四、Python 字节码执行机制
 
-LIT 可以通过两种入口取得 Python 计算任务。
+LIT 通过一个显式入口取得 Python 计算任务：`lit.operator`。
 
-第一种是显式调用模式。用户使用 `import lit`，通过模块接口提交任务。这种方式不要求改写 Python 解释器，兼容性和可维护性较好，应作为首要执行路径。
+CPython 已把源码编译为字节码，代码单元统一为 16 位（3.11+ 的内联缓存也是 2 字节单元）。一个代码单元直接作为一个 LIT 变量：操作码进入 V，同一张 VF 图在每个变量上运行，整条流广播到 1024 个 lane。没有宽度搜索、没有打包、没有分类器，也没有 CPython 回退路径。
 
-第二种是选择性字节码接管模式。LIT 通过 CPython 的帧求值扩展机制，识别可转换的代码区域，编译为自己的内部计算表示，再交给原生算子执行。
+```python
+r = lit.operator(lambda x: x * 6)   # 或 fn.__code__、co_code
+r.words, r.state, r.distances
+```
 
-该模式并不意味着直接把 CPython 的所有字节码视作 LIT 指令。对象创建、属性访问、动态分派、异常传播和生成器状态等仍需保持 Python 原有语义。
+函数、代码对象与原始字节是同一个入口。ELF 路径与活动进程号是调试用的整程序喂养路径，不是启动路径。程序不被解码。
 
-因此，系统采用选择性计算卸载：
-
-\[
-\text{Python 程序}
-\longrightarrow
-\begin{cases}
-\text{LIT 原生执行}, & \text{支持的计算区域}\\
-\text{CPython 原生执行}, & \text{其他区域}
-\end{cases}
-\]
-
-这使 LIT 能够接收广泛的 Python 对象，同时避免承担完整解释器重写的成本。
+帧求值接管（takeover）已于 2026-11-24 回退：帧求值是 CPython 的内部调度，不是 ABI。LIT 只作为最终执行 ABI 存在，不安装 `_PyInterpreterState_SetEvalFrameFunc`，不实现小型求值器。
 
 ## 五、LIT 原生计算内核
 
@@ -221,15 +213,20 @@ Linux LIT 不要求 Python 对象全部转换成某一种统一数组。
 
 Linux LIT 支持两类主要部署场景。
 
-### 裸机板卡部署
+### 整机独占部署
 
-在已支持 Linux 的 x86-64 或 AArch64 设备上，构建包含极简内核、根文件系统、Python 环境及 LIT 原生计算库的系统镜像。
+安装器从一个只存在于内存的安装 initramfs 运行（GRUB 入口 `Install LIT (erase this disk)`，内核参数 `lit.install=/dev/...`）。它把整块磁盘重建为：
 
-通过相应引导程序启动后，直接进入 LIT 计算环境。
+```text
+p1  1 GiB vfat   EFI 系统分区（GRUB，回退路径 BOOTX64.EFI）
+p2  其余空间 ext4 LIT 根（极简用户空间、Python、LIT、内核、启动 initramfs）
+```
+
+安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。GRUB 最终只有一个入口 `Run LIT`，默认 0，3 秒超时。机器上不再保留原发行版；虚拟磁盘是根分区上的原始 ext4 文件 `/var/lit/LITFS9.img`，由 QEMU 块层以 `format=raw` 直接写入，没有 qcow2 层。安装前需要键入 `ERASE` 确认，写入只发生一次。
+
+启动输入不被读取：`/init` 忽略终止类信号，QEMU 没有控制终端且标准输入关闭，内核参数带 `sysrq=0`；开机按键不能离开 nanny。
 
 这里的裸机部署指系统直接运行在物理主机上，不经过额外整机虚拟化。它仍然使用 Linux 内核，而非脱离操作系统运行。
-
-用户可以将镜像写入受支持的板卡存储介质。不同板卡仍需要对应的引导配置、设备树或固件及内核驱动。
 
 ### 计算加速服务
 
@@ -293,7 +290,7 @@ Linux LIT 不以重新实现完整的 Python 解释器、通用 CPU 指令集或
 
 其研发工作集中在三个方面：建立稳定的 Python 计算入口，实现独立的 LIT 原生算子语义，以及使同一运行时能够部署到不同 Linux 硬件环境。
 
-第一阶段优先完成显式 Python 调用与 C 算子集成。选择性字节码接管作为后续执行路径，固定支持的 CPython 版本，并为不支持的语义提供回退机制。
+显式 Python 调用与 C 算子集成是唯一的执行路径；选择性字节码接管已回退，不再作为后续方向。
 
 系统的最终定位是：
 

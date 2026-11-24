@@ -1,21 +1,22 @@
 /*
  * lit/_lit.c — LIT Machine as a CPython extension.
  *
- * One tick is four steps, in this order:
+ * One tick is three steps, in this order:
  *
- *   1. snapshot:  old[i] = V[i]
- *   2. transition: next[i] = old[src[i]] * gain[i]
- *   3. reduction:  d += weight[i] * popcount(old[i] & ~next[i])
- *   4. commit:     V[i] = next[i]
+ *   1. transition: next[i] = V[src[i]] * gain[i]
+ *   2. swap:       prev = V (the snapshot), V = next
+ *   3. reduction:  d += weight[i] * popcount(prev[i] & ~V[i])
  *
- * The reduction is the strict-less Hamming: it counts only the bits that
- * turned OFF, old=1 -> next=0.  The integer-lattice iteration only ever
- * goes strictly down (there is no <=, hence no self-connection loop); a
- * self-edge or an increase contributes d=0, which is the natural halt.
+ * The machine holds two arrays, V and prev, and swaps their roles; there
+ * is no third snapshot array.  The reduction is the strict-less Hamming:
+ * it counts only the bits that turned OFF, prev=1 -> V=0.  The
+ * integer-lattice iteration only ever goes strictly down (there is no
+ * <=, hence no self-connection loop); a self-edge or an increase
+ * contributes d=0, which is the natural halt.
  *
  * The graph (src/gain/weight) lives in the same machine as V.  Writing
  * src/gain is the reconnect; it takes effect on the next tick and does
- * not itself trigger a commit.  The old[] snapshot is what keeps
+ * not itself trigger a commit.  The prev snapshot is what keeps
  * "rewire" and "read" from racing inside one tick.
  *
  * A machine owns `clusters` independent copies of that 32-slot (n-slot)
@@ -47,13 +48,16 @@ typedef struct {
     PyObject_HEAD
     uint32_t n;        /* slots per cluster */
     uint32_t k;        /* clusters */
-    uint64_t *V;       /* k*n, state */
-    uint64_t *old;     /* k*n, one-tick snapshot */
-    uint64_t *next;    /* k*n, F output */
+    uint64_t *a;       /* owned state allocation A, or NULL when borrowed */
+    uint64_t *b;       /* owned transition buffer B, always present */
+    uint64_t *V;       /* current state (a, b, or the borrowed buffer) */
+    uint64_t *prev;    /* state before the last transfer (the other one) */
     uint32_t *src;     /* k*n, wiring */
     uint64_t *gain;    /* k*n */
     uint64_t *weight;  /* k*n */
     uint64_t *dist;    /* k, last per-cluster distance */
+    Py_buffer ext;     /* writable caller buffer backing V, when has_ext */
+    int has_ext;       /* ext is held and must be released */
     int pending;       /* a VF_TRANSFER awaits HAMMING_REDUCE */
     uint32_t bits;     /* L: symbol width, 1..64 */
     uint64_t mask;     /* (1<<L)-1, or ~0 for L=64 */
@@ -66,41 +70,45 @@ static inline uint64_t lit_popcount_u64(uint64_t x)
 
 static void machine_free_arrays(Machine *m)
 {
-    PyMem_Free(m->V);
-    PyMem_Free(m->old);
-    PyMem_Free(m->next);
+    if (m->has_ext) {
+        PyBuffer_Release(&m->ext);
+        m->has_ext = 0;
+    }
+    PyMem_Free(m->a);
+    PyMem_Free(m->b);
     PyMem_Free(m->src);
     PyMem_Free(m->gain);
     PyMem_Free(m->weight);
     PyMem_Free(m->dist);
+    m->a = NULL;
+    m->b = NULL;
     m->V = NULL;
-    m->old = NULL;
-    m->next = NULL;
+    m->prev = NULL;
     m->src = NULL;
     m->gain = NULL;
     m->weight = NULL;
     m->dist = NULL;
 }
 
-static int machine_alloc(Machine *m)
+static int machine_alloc(Machine *m, int own_state)
 {
     size_t count = (size_t)m->k * (size_t)m->n;
 
-    m->V = PyMem_Malloc(count * sizeof(uint64_t));
-    m->old = PyMem_Malloc(count * sizeof(uint64_t));
-    m->next = PyMem_Malloc(count * sizeof(uint64_t));
+    m->a = own_state ? PyMem_Malloc(count * sizeof(uint64_t)) : NULL;
+    m->b = PyMem_Malloc(count * sizeof(uint64_t));
     m->src = PyMem_Malloc(count * sizeof(uint32_t));
     m->gain = PyMem_Malloc(count * sizeof(uint64_t));
     m->weight = PyMem_Malloc(count * sizeof(uint64_t));
     m->dist = PyMem_Malloc((size_t)m->k * sizeof(uint64_t));
-    if (!m->V || !m->old || !m->next || !m->src || !m->gain ||
+    if ((own_state && !m->a) || !m->b || !m->src || !m->gain ||
         !m->weight || !m->dist) {
         machine_free_arrays(m);
         PyErr_NoMemory();
         return -1;
     }
-    memset(m->old, 0, count * sizeof(uint64_t));
-    memset(m->next, 0, count * sizeof(uint64_t));
+    m->V = m->a;               /* borrowed case sets V = ext.buf */
+    m->prev = m->b;
+    memset(m->b, 0, count * sizeof(uint64_t));
     return 0;
 }
 
@@ -120,6 +128,7 @@ static int Machine_init(Machine *m, PyObject *args, PyObject *kwds)
     Py_ssize_t len;
     uint32_t n, k;
     int filled = 0;
+    int borrowed = 0;
 
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|ili", kwlist,
                                      &data, &clusters, &n_arg, &bits)) {
@@ -164,13 +173,37 @@ static int Machine_init(Machine *m, PyObject *args, PyObject *kwds)
     m->k = k;
     m->bits = (uint32_t)bits;
     m->mask = (bits == 64) ? ~(uint64_t)0 : (((uint64_t)1 << bits) - 1);
-    if (machine_alloc(m) != 0) {
+
+    /* A writable uint64 buffer of exactly len words is borrowed, not
+     * copied: feed_guest hands the whole compact guest space (up to
+     * (RAM-3G)/2), and a second full copy would not fit in physical
+     * memory.  The caller keeps the buffer alive; the machine owns its
+     * reference and never touches it after dealloc.  A read-only
+     * buffer, a wrongly sized one, or a sequence takes the copy path. */
+    if (PyObject_CheckBuffer(data)) {
+        Py_buffer view;
+
+        if (PyObject_GetBuffer(data, &view, PyBUF_SIMPLE | PyBUF_WRITABLE)
+            == 0) {
+            if (view.len == (Py_ssize_t)(len * (Py_ssize_t)sizeof(uint64_t))
+                && ((uintptr_t)view.buf % sizeof(uint64_t)) == 0) {
+                m->ext = view;
+                m->has_ext = 1;
+                borrowed = 1;
+            } else {
+                PyBuffer_Release(&view);
+            }
+        } else {
+            PyErr_Clear();
+        }
+    }
+    if (machine_alloc(m, !borrowed) != 0) {
         return -1;
     }
-
-    /* A uint64 buffer is copied as-is (array('Q'), memoryview('Q'),
-     * contiguous numpy uint64).  Anything else is read as a sequence. */
-    if (PyObject_CheckBuffer(data)) {
+    if (borrowed) {
+        m->V = (uint64_t *)m->ext.buf;
+        filled = 1;
+    } else if (PyObject_CheckBuffer(data)) {
         Py_buffer view;
 
         if (PyObject_GetBuffer(data, &view, PyBUF_SIMPLE) == 0) {
@@ -223,7 +256,8 @@ static int Machine_init(Machine *m, PyObject *args, PyObject *kwds)
 }
 
 /*
- * VF_TRANSFER: snapshot old, compute next = F(old), commit V = next.
+ * VF_TRANSFER: next = F(V), then swap: V becomes the committed state and
+ * prev keeps the snapshot.  Two arrays total (V and prev), not three.
  * Each cluster only touches its own slice, so the cluster loop is the
  * broadcast parallel loop.
  */
@@ -237,28 +271,27 @@ static void machine_transfer(Machine *m)
 #endif
     for (long cc = 0; cc < (long)k; cc++) {
         size_t base = (size_t)cc * n;
-        uint64_t *V = m->V + base;
-        uint64_t *old = m->old + base;
-        uint64_t *next = m->next + base;
+        const uint64_t *V = m->V + base;
+        uint64_t *next = m->prev + base;
         const uint32_t *src = m->src + base;
         const uint64_t *gain = m->gain + base;
 
         for (uint32_t i = 0; i < n; i++) {
-            old[i] = V[i];
+            next[i] = (V[src[i]] * gain[i]) & m->mask;
         }
-        for (uint32_t i = 0; i < n; i++) {
-            next[i] = (old[src[i]] * gain[i]) & m->mask;
-        }
-        for (uint32_t i = 0; i < n; i++) {
-            V[i] = next[i];
-        }
+    }
+    {
+        uint64_t *tmp = m->V;
+
+        m->V = m->prev;
+        m->prev = tmp;
     }
     m->pending = 1;
 }
 
 /*
  * HAMMING_REDUCE: strict-less weighted Hamming, exact: the bits of the
- * snapshot that turned off in the committed state (old & ~V), never the
+ * snapshot that turned off in the committed state (prev & ~V), never the
  * bits that turned on.  Without a pending transfer every distance is 0.
  */
 static void machine_reduce(Machine *m)
@@ -276,13 +309,13 @@ static void machine_reduce(Machine *m)
     for (long cc = 0; cc < (long)k; cc++) {
         size_t base = (size_t)cc * n;
         const uint64_t *V = m->V + base;
-        const uint64_t *old = m->old + base;
+        const uint64_t *prev = m->prev + base;
         const uint64_t *weight = m->weight + base;
         uint64_t d = 0;
 
         for (uint32_t i = 0; i < n; i++) {
             d += weight[i] *
-                 lit_popcount_u64((old[i] & ~V[i]) & m->mask);
+                 lit_popcount_u64((prev[i] & ~V[i]) & m->mask);
         }
         m->dist[cc] = d;
     }
@@ -872,6 +905,81 @@ static PyMethodDef Machine_methods[] = {
     {NULL, NULL, 0, NULL}
 };
 
+/*
+ * ring_tick: one in-place tick of the compact forward ring.
+ *
+ * The graph is the one the boot nanny uses: slot i reads slot i-1
+ * (gain 1, weight 1); slot 0 reads the last slot (wrap) or itself
+ * (shift).  Every dependency is forward, so the walk goes backwards and
+ * slot i-1 is still the old value when slot i is written.  The state is
+ * the guest image itself: one uint64 array, no snapshot, no
+ * src/gain/weight tables.
+ *
+ *     next[i] = V[i-1]
+ *     d = sum popcount(V[i] & ~next[i])    # strict less, weight 1
+ *     V = next
+ *
+ * Returns d.  ``data`` is a writable uint64 buffer of n words.
+ */
+static PyObject *ring_tick(PyObject *self, PyObject *args, PyObject *kwds)
+{
+    static char *kwlist[] = {"data", "L", "wrap", NULL};
+    Py_buffer view;
+    int L = 64;
+    int wrap = 1;
+    uint64_t mask, *V, last, d = 0;
+    Py_ssize_t count;
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "w*|ip", kwlist,
+                                     &view, &L, &wrap)) {
+        return NULL;
+    }
+    if (L < 1 || L > 64) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError, "L must be in [1, 64]");
+        return NULL;
+    }
+    if (view.len % (Py_ssize_t)sizeof(uint64_t)) {
+        PyBuffer_Release(&view);
+        PyErr_SetString(PyExc_ValueError,
+                        "data must be whole uint64 words");
+        return NULL;
+    }
+    count = view.len / (Py_ssize_t)sizeof(uint64_t);
+    if (count == 0) {
+        PyBuffer_Release(&view);
+        return PyLong_FromLong(0);
+    }
+    V = (uint64_t *)view.buf;
+    mask = (L == 64) ? ~(uint64_t)0 : (((uint64_t)1 << L) - 1);
+    last = V[count - 1];
+    for (Py_ssize_t i = count - 1; i > 0; i--) {
+        uint64_t old = V[i];
+        uint64_t nx = V[i - 1];          /* the source is still old */
+
+        d += lit_popcount_u64(old & ~nx & mask);
+        V[i] = nx;
+    }
+    {
+        uint64_t old = V[0];
+        uint64_t nx = wrap ? last : old;
+
+        d += lit_popcount_u64(old & ~nx & mask);
+        V[0] = nx;
+    }
+    PyBuffer_Release(&view);
+    return PyLong_FromUnsignedLongLong(d);
+}
+
+static PyMethodDef module_methods[] = {
+    {"ring_tick", (PyCFunction)(void (*)(void))ring_tick,
+     METH_VARARGS | METH_KEYWORDS,
+     "ring_tick(data, L=64, wrap=True) -> int\n\n"
+     "One in-place forward ring tick over a writable uint64 buffer; "
+     "returns the strict-less distance.  One array, no snapshot."},
+    {NULL, NULL, 0, NULL}
+};
+
 static PyGetSetDef Machine_getset[] = {
     {"n", (getter)Machine_get_n, NULL, "slots per cluster", NULL},
     {"clusters", (getter)Machine_get_clusters, NULL, "cluster count", NULL},
@@ -901,6 +1009,7 @@ static struct PyModuleDef lit_module = {
     .m_name = "lit._lit",
     .m_doc = "Native LIT Machine core (C).",
     .m_size = -1,
+    .m_methods = module_methods,
 };
 
 PyMODINIT_FUNC PyInit__lit(void)
