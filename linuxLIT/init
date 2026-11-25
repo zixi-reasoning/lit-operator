@@ -377,8 +377,10 @@ def vfio_nodes():
             continue
         if name == "vfio":
             node = "vfio"
-        elif name.startswith("vfio") and name[4:].isdigit():
-            node = name[4:]
+        elif name.isdigit():
+            node = name            # a group device: /sys/class/vfio/17
+        elif name.startswith("noiommu-") and name[8:].isdigit():
+            node = name[8:]
         else:
             continue
         _mknod("/dev/vfio", node, 0o660 | stat.S_IFCHR,

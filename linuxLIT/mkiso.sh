@@ -70,6 +70,9 @@ cat >"$stage/boot/grub/grub.cfg" <<EOF
 set default=$default
 set timeout=10
 set timeout_style=menu
+set gfxmode=1920x1080x32,auto
+set gfxpayload=keep
+insmod all_video
 insmod serial
 insmod part_gpt
 insmod part_msdos

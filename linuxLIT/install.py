@@ -684,7 +684,10 @@ def write_grub_cfg(fs_uuid, part_uuid):
             "lit.guest.image=%s\n"
             "    initrd /boot/linuxlit-%s.img\n"
             "}\n" % (fs_uuid, KVER, common, GUEST_IMAGE, KVER))
-    text = ("set default=0\nset timeout=3\nset timeout_style=menu\n\n"
+    text = ("set default=0\nset timeout=3\nset timeout_style=menu\n"
+            "set gfxmode=1920x1080x32,auto\n"
+            "set gfxpayload=keep\n"
+            "insmod all_video\n\n"
             + "\n".join(entries))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
