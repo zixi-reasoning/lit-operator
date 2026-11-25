@@ -65,6 +65,7 @@ march=${LIT_MARCH:-}
 kernel_ref=${KERNEL_REF:-stable}
 kernel_src=${KERNEL_SRC:-}
 flash=""
+want_disk=0
 list=0
 force_native=0
 force_container=0
@@ -114,13 +115,16 @@ Two idiots:
 The stub assembles them, the one "make":
   1. mkdir img
   2. put the OS image you want in img/ (Alpine virt ISO, raw .img, .qcow2)
-  3. ./stub.sh [--flash /dev/diskN]
+  3. ./stub.sh [--flash /dev/diskN] [--disk]
      pull the first idiot (upstream Linux: KERNEL_REF=stable|master, or
      KERNEL_SRC=tree) -> assemble the second idiot (the LIT userland:
      Miniconda CPython + /init + /lit + QEMU + the lit extension) ->
-     assemble the two idiots into the install/live ISO and the raw P1/P2/P3
-     system disk -> --flash burns them to a USB, and the two idiots spread
-     to any x86 machine that boots it.
+     assemble the two idiots into the install/live ISO -> --flash burns
+     that one-time install medium to a USB.  Boot it on the host and the
+     installer writes P1/P2 to the host disk and P3 = the rest of that
+     disk (1 TB or 800 TB, it does not matter).
+     --disk builds the raw P1/P2/P3 system disk instead (a ready system
+     on the USB itself, P3 sized by --system-size).
 
 Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
 KERNEL_SRC) plus the LIT userland; the operation level is Apple (KISS, one
@@ -129,8 +133,13 @@ x86_64, or in a Linux x86_64 container (Docker/Podman) on macOS/ARM; the
 container is the toolchain only.
 
 Options:
-  --flash DEV          write the built system disk to DEV (asks FLASH)
-  --system-size SIZE   system disk image size (default 32G; auto on --flash)
+  --flash DEV          write the install medium (ISO) to DEV; the USB is
+                       one-time media: boot it on the host, the installer
+                       puts P1/P2 on the host disk and P3 = the rest
+  --disk               build/flash a ready P1/P2/P3 system disk instead
+                       of the install medium (P3 sized by --system-size)
+  --system-size SIZE   ready system disk size (with --disk; default 32G,
+                       auto from the flash device)
   --march MARCH        native, x86-64-v2 (i3), x86-64-v3 (AVX2)
   --kernel-ref REF     stable (default), master, or a version
   --kernel-src PATH    existing upstream Linux tree
@@ -164,6 +173,7 @@ cpu_name() {
 while [ $# -gt 0 ]; do
     case "$1" in
         --flash) [ $# -ge 2 ] || die "--flash needs a device"; flash=$2; shift 2 ;;
+        --disk) want_disk=1; shift ;;
         --img-dir) [ $# -ge 2 ] || die "--img-dir needs a path"; imgdir=$2; shift 2 ;;
         --out) [ $# -ge 2 ] || die "--out needs a directory"; outdir=$2; shift 2 ;;
         --system-size) [ $# -ge 2 ] || die "--system-size needs a size"; system_size=$2; system_size_set=1; shift 2 ;;
@@ -206,7 +216,7 @@ if [ -z "$march" ]; then
         march=x86-64-v3
     fi
 fi
-if [ -n "$flash" ] && [ "$system_size_set" = 0 ]; then
+if [ -n "$flash" ] && [ "$want_disk" = 1 ] && [ "$system_size_set" = 0 ]; then
     bytes=""
     if [ "$host_os" = Darwin ]; then
         bytes=$(diskutil info -plist "$flash" 2>/dev/null |
@@ -304,11 +314,13 @@ build_native() {
             GUEST_IMAGE="$guest_image" OUT_DIR="$outdir" \
             "$root/linuxLIT/mkiso.sh"
     fi
-    if [ -x "$root/linuxLIT/mkdisk.sh" ]; then
+    if [ "$want_disk" = 1 ] && [ -x "$root/linuxLIT/mkdisk.sh" ]; then
         say "assembling the two idiots into the raw system disk (P1/P2/P3)"
         LIT_SKIP_BUILD=1 KVER="$kver" LIT_MARCH="$march" \
             GUEST_IMAGE="$guest_image" OUT_DIR="$outdir" \
             SYSTEM_SIZE="$system_size" "$root/linuxLIT/mkdisk.sh"
+    elif [ "$want_disk" = 0 ]; then
+        say "install medium only (the USB is one-time media); pass --disk for a ready P1/P2/P3 system disk"
     fi
 }
 
@@ -354,6 +366,8 @@ container_build() {
     guest_c=/img/$(basename "$guest_image")
     mounts=(-v "$root:/work" -v "$imgdir:/img" -v "$outdir:/out")
     kernel_arg=""
+    disk_arg=""
+    if [ "$want_disk" = 1 ]; then disk_arg="--disk"; fi
     kernel_env=()
     if [ -n "$kernel_src" ]; then
         mounts+=(-v "$kernel_src:/kernel-src")
@@ -369,24 +383,36 @@ container_build() {
         "$build_image" \
         /work/stub.sh --native --img-dir /img --out /out \
             --system-size "$system_size" --march "$march" \
-            --kernel-ref "$kernel_ref" $kernel_arg
+            --kernel-ref "$kernel_ref" $kernel_arg $disk_arg
 }
 
 finish() {
     [ -n "${kver:-}" ] || kver=$(cat "$root/build/kver" 2>/dev/null || true)
+    if [ "$want_disk" = 1 ]; then
+        order=("$outdir/linuxlit-system-$kver.img" \
+               "$root/build/linuxlit-system-$kver.img" \
+               "$outdir/linuxlit-install-$kver.iso" \
+               "$root/build/linuxlit-install-$kver.iso")
+    else
+        order=("$outdir/linuxlit-install-$kver.iso" \
+               "$root/build/linuxlit-install-$kver.iso" \
+               "$outdir/linuxlit-system-$kver.img" \
+               "$root/build/linuxlit-system-$kver.img")
+    fi
     artifact=""
-    for f in "$outdir/linuxlit-system-$kver.img" \
-             "$outdir/linuxlit-install-$kver.iso" \
-             "$root/build/linuxlit-system-$kver.img" \
-             "$root/build/linuxlit-install-$kver.iso"; do
+    for f in "${order[@]}"; do
         if [ -f "$f" ]; then artifact=$f; break; fi
     done
     if [ -z "$artifact" ]; then
-        say "the second idiot's rootfs/initramfs is built; no two-idiots system-disk artifact yet"
+        say "the second idiot's rootfs/initramfs is built; no two-idiots artifact yet"
         say "next: assemble the two idiots with linuxLIT/mkiso.sh + linuxLIT/mkdisk.sh"
         exit 0
     fi
-    say "two-idiots artifact: $artifact ($(du -h "$artifact" | cut -f1))"
+    if [ "$want_disk" = 1 ]; then
+        say "ready system disk (P1/P2/P3): $artifact ($(du -h "$artifact" | cut -f1))"
+    else
+        say "install medium (one-time USB): $artifact ($(du -h "$artifact" | cut -f1))"
+    fi
     say "sha256: $(sha256 "$artifact")"
     if [ -n "$flash" ]; then
         flash_device

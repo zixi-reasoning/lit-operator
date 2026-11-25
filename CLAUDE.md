@@ -124,8 +124,9 @@ the live-PID path feeds the whole process and is not the boot path.
 ## Build, install, run
 
 ```sh
-./stub.sh                    # img/ -> upstream kernel -> ISO -> system disk
-./stub.sh --flash /dev/diskN # ... and write the system disk to a USB (asks FLASH)
+./stub.sh                    # img/ -> upstream kernel -> install/live ISO
+./stub.sh --flash /dev/diskN # ... and write the one-time install medium (asks FLASH)
+./stub.sh --disk --flash /dev/diskN  # ... or a ready P1/P2/P3 system disk
 ./linuxLIT/build.sh          # upstream kernel + rootfs + install initramfs
 ./linuxLIT/mkiso.sh          # hybrid install+live ISO (dd to USB)
 ./linuxLIT/mkdisk.sh         # raw P1/P2/P3 system disk image
@@ -135,16 +136,20 @@ the live-PID path feeds the whole process and is not the boot path.
 The stub is the mimetic front door: put the OS image you want in `img/`
 (e.g. the Alpine virt ISO); `stub.sh` scans it, fetches the upstream Linux
 source to `.linuxLIT/linux` (`KERNEL_REF=stable|master`, or `KERNEL_SRC=tree`),
-builds the kernel and the LIT userland, and can `--flash` the system disk.
+builds the kernel and the LIT userland, and assembles the install/live ISO.
+The USB is one-time install media: boot it on the host and the installer
+writes P1/P2 to the host disk and P3 = the rest of that disk (1 TB or
+800 TB, it does not matter).  `--disk` builds a ready P1/P2/P3 system disk
+instead (a self-contained system on the USB itself; P3 sized by
+`--system-size`, auto from the flash device).  The host's remaining space
+is never baked into the install medium.
 The build runs natively on Linux x86_64, or in a Linux x86_64 container
 (Docker/Podman) on macOS/ARM; `linuxLIT/Containerfile` is the toolchain image.
 The container is the toolchain only: the kernel is the first operator layer,
 and the only userland is `/init` + `/lit` (the LIT ABI), with no distro.
 On a container host `LIT_MARCH` defaults to `x86-64-v3`; use
 `x86-64-v2` for the i3 floor, or run natively on the R9 for `-march=native`.
-`--system-size` follows the flash disk (the 64G USB becomes a ~55G system
-disk with the rest as P3); the macOS flash path is `diskutil unmountDisk` +
-`dd` to `/dev/rdiskN`. The product path is the self-contained system disk;
+The macOS flash path is `diskutil unmountDisk` + `dd` to `/dev/rdiskN`.
 `install-grub.sh` is a dev-only host-chroot shortcut guarded by `LIT_DEV=1`.
 
 ## Installed machine
@@ -193,7 +198,7 @@ in-place guest RAM, and the default system mode is guest run.
 the installed source tree lives at `/opt/lit/repo`.
 
 ```sh
-./stub.sh                       # img/ -> upstream kernel -> ISO -> system disk
+./stub.sh                       # img/ -> upstream kernel -> install/live ISO
 ./linuxLIT/mkiso.sh             # hybrid install+live ISO (dd to USB)
 ./linuxLIT/mkdisk.sh            # raw P1/P2/P3 system disk image
 ./linuxLIT/run.sh               # chroot into the rootfs
@@ -228,7 +233,7 @@ extension, not a distribution.
 | `linuxLIT/boot-test.sh` | QEMU installer smoke test on a scratch disk |
 | `linuxLIT/run.sh` | chroot into the rootfs |
 | `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
-| `stub.sh` | `img/` -> upstream kernel + LIT userland -> ISO/system disk; native Linux x86_64 or Docker/Podman; `--flash`, `--system-size` |
+| `stub.sh` | `img/` -> upstream kernel + LIT userland -> install medium; native Linux x86_64 or Docker/Podman; `--flash`, `--disk`, `--system-size` |
 | `img/` | user OS images; gitignored |
 | `DESIGN.md` | the Lit design document |
 

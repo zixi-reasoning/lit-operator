@@ -259,6 +259,8 @@ p2  固定 ext4    LITROOT    LIT 根（极简用户空间、Python、LIT、上�
 p3  其余 raw     LITGUEST   唯一交给 QEMU 的整块 SATA/AHCI 盘
 ```
 
+U 盘就是一次性登陆艇：ISO 只带内核和 LIT 怪兽（rootfs ≈1.3G，ISO ≈2G），不把宿主的 P3 尺寸烘进介质。装到宿主机后，P1/P2 很小，P3 = 宿主整盘剩余（1TB、800TB 都一样）；`stub.sh --disk` 才生成自含的成品系统盘（P3 按 `--system-size`）。
+
 P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AHCI/SATA 盘交给 QEMU。guest 安装器只看到 P3，可以自己分区、格式化、装系统；它看不到 P1/P2，也看不到系统盘全貌。只有根暴露文件存在时，P2 才以只读 SATA 整盘附加给 QEMU，并把 lit-operator 窗口追加到冻结 feed；默认不暴露。
 
 安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。安装 GRUB 后有 `Run LIT`（默认 0）和（存在 guest 镜像时）`Install guest OS in QEMU`；ISO 另有 install/live 双入口。安装前需要键入 `ERASE` 确认，写入只发生一次。磁盘上没有 qcow2，也没有 `/var/lit/LITFS9.img`：guest 盘就是 P3 分区本身。
