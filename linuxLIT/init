@@ -155,8 +155,9 @@ def qemu_base_args(mode):
     ]
     if mode == "feed":
         args.append("-S")
-    elif mode == "install":
-        # The guest installer needs a screen and a keyboard.
+    elif mode in ("install", "guest"):
+        # Both the installer and the running guest need a screen and a
+        # keyboard: the monitor is the guest's text screen (curses).
         args += ["-display", "curses", "-device", "VGA",
                  "-serial", "file:" + GUEST_SERIAL]
     else:
