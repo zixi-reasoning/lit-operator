@@ -35,9 +35,13 @@ Runs from the install initramfs when the kernel command line carries
 RAM, and then reboots.
 """
 import ctypes
+import fcntl
 import os
 import re
 import stat
+import struct
+import uuid
+import zlib
 import subprocess
 import time
 
@@ -403,8 +407,6 @@ def choose_target(spec):
 
 def confirm(info):
     say("target disk: %s" % describe(info))
-    subprocess.run(["parted", "-s", info["path"], "unit", "MiB", "print"],
-                   check=False)
     if secure_boot() and karg("lit.force_sb") != "1":
         raise RuntimeError(
             "Secure Boot is ON; the LIT GRUB/kernel are unsigned. "
@@ -420,6 +422,103 @@ def confirm(info):
     except EOFError:
         return False
     return answer.strip() == "ERASE"
+
+
+def _guid_bytes(text):
+    return uuid.UUID(text).bytes_le
+
+
+def _crc32(data):
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def write_gpt(dev, total_bytes, root_mib):
+    """Write the GPT ourselves: protective MBR, header, 128 entries, backup.
+
+    parted 3.x segfaults in `mklabel gpt` on the minimal kernel, and
+    sfdisk is not in the image.  The GPT is small and fully specified:
+    writing it in Python removes both tools from the install path.
+    """
+    lba = 512
+    total = total_bytes // lba
+    last = total - 1
+    first_usable = 34                 # LBA 2 + 128 entries * 128 bytes
+    last_usable = last - 33
+    esp_start = (1 << 20) // lba
+    esp_last = (1025 << 20) // lba - 1
+    p2_start = esp_last + 1
+    p2_last = p2_start + root_mib * ((1 << 20) // lba) - 1
+    p3_start = p2_last + 1
+    p3_last = last_usable
+    if p3_start > p3_last:
+        raise RuntimeError("disk too small for LITGUEST")
+
+    entries = bytearray(128 * 128)
+
+    def put(index, type_guid, name, first, last_lba):
+        off = index * 128
+        entries[off:off + 16] = _guid_bytes(type_guid)
+        entries[off + 16:off + 32] = uuid.uuid4().bytes_le
+        struct.pack_into("<Q", entries, off + 32, first)
+        struct.pack_into("<Q", entries, off + 40, last_lba)
+        encoded = name.encode("utf-16-le")[:72]
+        entries[off + 56:off + 56 + len(encoded)] = encoded
+
+    put(0, "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", EFI_LABEL,
+        esp_start, esp_last)
+    put(1, "0FC63DAF-8483-4772-8E79-3D69D8477DE4", ROOT_LABEL,
+        p2_start, p2_last)
+    put(2, "0FC63DAF-8483-4772-8E79-3D69D8477DE4", GUEST_LABEL,
+        p3_start, p3_last)
+    entries = bytes(entries)
+    entries_crc = _crc32(entries)
+    disk_guid = uuid.uuid4().bytes_le
+
+    def header(current, backup, entries_lba):
+        h = bytearray(92)
+        h[0:8] = b"EFI PART"
+        struct.pack_into("<I", h, 8, 0x00010000)
+        struct.pack_into("<I", h, 12, 92)
+        struct.pack_into("<Q", h, 24, current)
+        struct.pack_into("<Q", h, 32, backup)
+        struct.pack_into("<Q", h, 40, first_usable)
+        struct.pack_into("<Q", h, 48, last_usable)
+        h[56:72] = disk_guid
+        struct.pack_into("<Q", h, 72, entries_lba)
+        struct.pack_into("<I", h, 80, 128)
+        struct.pack_into("<I", h, 84, 128)
+        struct.pack_into("<I", h, 88, entries_crc)
+        struct.pack_into("<I", h, 16, _crc32(bytes(h)))
+        return bytes(h)
+
+    mbr = bytearray(512)
+    mbr[450] = 0xEE
+    struct.pack_into("<I", mbr, 454, 1)
+    struct.pack_into("<I", mbr, 458, min(total - 1, 0xFFFFFFFF))
+    mbr[510:512] = b"\x55\xaa"
+
+    with open(dev, "r+b", buffering=0) as fh:
+        fh.write(bytes(mbr))
+        fh.seek(lba)
+        fh.write(header(1, last, 2))
+        fh.seek(2 * lba)
+        fh.write(entries)
+        fh.seek((last - 32) * lba)
+        fh.write(entries)
+        fh.seek(last * lba)
+        fh.write(header(last, 1, last - 32))
+        fh.flush()
+        os.fsync(fh.fileno())
+    try:
+        fd = os.open(dev, os.O_RDONLY)
+        try:
+            fcntl.ioctl(fd, 0x125F)           # BLKRRPART
+        finally:
+            os.close(fd)
+    except OSError:
+        subprocess.run(["blockdev", "--rereadpt", dev], check=False)
+    say("gpt: LITEFI %d-%d LITROOT %d-%d LITGUEST %d-%d (last LBA %d)"
+        % (esp_start, esp_last, p2_start, p2_last, p3_start, p3_last, last))
 
 
 def make_partitions(dev):
@@ -446,14 +545,7 @@ def make_partitions(dev):
     sh(["wipefs", "-a", dev])
     TOUCHED = True
     LAST_STAGE = "partitions"
-    sh(["parted", "-s", dev, "mklabel", "gpt"])
-    sh(["parted", "-s", dev, "mkpart", EFI_LABEL, "fat32",
-        ESP_START, ESP_END])
-    sh(["parted", "-s", dev, "set", "1", "esp", "on"])
-    sh(["parted", "-s", dev, "mkpart", ROOT_LABEL, "ext4",
-        ESP_END, "%dMiB" % p2_end])
-    sh(["parted", "-s", dev, "mkpart", GUEST_LABEL,
-        "%dMiB" % p2_end, "100%"])
+    write_gpt(dev, total, root_mib)
     p1, p2, p3 = (partition_node(dev, n) for n in (1, 2, 3))
     for p in (p1, p2, p3):
         if not wait_node(p):
