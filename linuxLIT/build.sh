@@ -155,7 +155,7 @@ for t in /usr/sbin/grub2-install /usr/sbin/grub2-mkimage \
          /usr/bin/rsync /usr/bin/cpio /usr/bin/zstd /usr/bin/blkid \
          /usr/sbin/blkid /usr/sbin/efibootmgr /usr/bin/find /usr/bin/du \
          /usr/sbin/wipefs /usr/bin/wipefs /usr/sbin/blockdev \
-         /usr/bin/blockdev; do
+         /usr/bin/blockdev /usr/bin/htop; do
     copy_tool "$t"
 done
 # The installer cannot complete without these; copy_tool only warns.
@@ -167,6 +167,12 @@ for req in find du parted mkfs.ext4 mkfs.vfat rsync cpio zstd blkid \
         exit 1
     fi
 done
+# htop is the Run LIT (feed) panel; it needs the terminfo database.
+if [ -d /usr/share/terminfo ]; then
+    rm -rf "$rootfs/usr/share/terminfo"
+    mkdir -p "$rootfs/usr/share"
+    cp -a /usr/share/terminfo "$rootfs/usr/share/"
+fi
 if [ -d /usr/lib/grub/x86_64-efi ]; then
     rm -rf "$rootfs/usr/lib/grub/x86_64-efi"
     mkdir -p "$rootfs/usr/lib/grub"
@@ -244,7 +250,7 @@ rsync -a --delete \
 # The kernel is upstream; its modules are already in $rootfs/lib/modules.
 # The list is generated against that tree, not against the build host's
 # running kernel.  Built-ins need no entry; finit_module gets the rest.
-mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk kvm kvm_amd ext4 vfat efivarfs"}
+mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk kvm kvm_amd kvm_intel ext4 vfat efivarfs"}
 
 say "collecting modules from the upstream tree"
 mkdir -p "$rootfs/opt/lit"

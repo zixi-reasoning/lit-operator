@@ -27,6 +27,7 @@ leave the nanny.
 """
 import ctypes
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -481,16 +482,37 @@ def drop_caps():
 
 
 _OPERATOR_SHOWN = False
+PANEL_QUIET = False
+
+
+def start_htop():
+    """Optional htop/top child for Run LIT (feed); no custom UI."""
+    if karg("lit.feed.panel") != "1":
+        return None
+    for name in ("htop", "top"):
+        path = shutil.which(name)
+        if not path:
+            continue
+        try:
+            return subprocess.Popen([path], stdin=None, stdout=None,
+                                    stderr=None)
+        except OSError as exc:
+            print("lit: %s failed: %s" % (name, exc), flush=True)
+            return None
+    print("lit: no htop/top; feed logs only", flush=True)
+    return None
 
 
 def feed(expose):
-    global _OPERATOR_SHOWN
+    global _OPERATOR_SHOWN, PANEL_QUIET
     t0 = time.monotonic()
     # First principles: the guest RAM is the state; walk it in place.
     # lit.feed.compact=1 keeps the old flatten+copy path for comparison.
     r = feed_guest(GUEST_RAM, ticks=1, write_back=False, expose=expose,
                    in_place=karg("lit.feed.compact") != "1")
     dt = time.monotonic() - t0
+    if PANEL_QUIET:
+        return
     if not _OPERATOR_SHOWN:
         _OPERATOR_SHOWN = True
         for m in r.mappings:
@@ -505,6 +527,7 @@ def feed(expose):
 
 
 def nanny(guest, litroot, expose, mode, image):
+    global PANEL_QUIET
     while True:
         try:
             args = qemu_args(guest, litroot, expose, mode, image)
@@ -531,6 +554,9 @@ def nanny(guest, litroot, expose, mode, image):
                 mode = "guest"
             time.sleep(1.0)
             continue
+        panel = start_htop()
+        if panel is not None:
+            PANEL_QUIET = True
         for _ in range(500):
             if os.path.exists(GUEST_RAM) and os.path.getsize(GUEST_RAM):
                 break
@@ -539,6 +565,9 @@ def nanny(guest, litroot, expose, mode, image):
             time.sleep(0.01)
         try:
             while qemu.poll() is None:
+                if panel is not None and panel.poll() is not None:
+                    PANEL_QUIET = False
+                    panel = None
                 if not os.path.exists(GUEST_RAM):
                     time.sleep(0.1)
                     continue
@@ -547,6 +576,14 @@ def nanny(guest, litroot, expose, mode, image):
         except Exception as exc:            # QEMU vanished or /proc denied
             print("lit: feed stopped: %s" % exc, flush=True)
         finally:
+            PANEL_QUIET = False
+            if panel is not None and panel.poll() is None:
+                panel.terminate()
+                try:
+                    panel.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    panel.kill()
+                    panel.wait()
             if qemu.poll() is None:
                 qemu.terminate()
                 try:

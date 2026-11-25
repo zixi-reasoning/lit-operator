@@ -9,6 +9,8 @@
 # the LIT rootfs with -march=native (the operator is a mimetic parasite:
 # it becomes this machine), stages the guest image at /opt/lit/guest.img,
 # and calls linuxLIT/mkiso.sh + linuxLIT/mkdisk.sh when they exist.
+# Native = build on the machine that will run it; for a different i3
+# target set LIT_MARCH=x86-64-v2 (SSE4.2 floor) or x86-64-v3 (AVX2).
 # It never guesses about the target: --flash requires the word FLASH.
 set -euo pipefail
 

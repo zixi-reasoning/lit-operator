@@ -24,13 +24,19 @@ __all__ = ["operator", "OperatorResult", "L"]
 LANES = 1024  # the Python-bytecode broadcast: same F over 1024 clusters
 
 
-def operator(obj, ticks=1):
-    """Callable/code/bytes, ELF path, or live PID -> LIT machine result."""
+def operator(obj, ticks=0):
+    """Callable/code/bytes, ELF path, or live PID -> LIT machine result.
+
+    ``ticks=0`` is the strict-less bound: the machine walks at most L+1
+    steps (17 for a 16-bit bytecode variable, 65 for a whole 64-bit
+    program) and halts at d=0.  A positive value caps it.  No per-program
+    interface: ``lit /usr/bin/htop`` is the same entry as a lambda.
+    """
     if isinstance(obj, int) and not isinstance(obj, bool):
-        return program(obj, ticks=ticks)
+        return program(obj, ticks=ticks or 65)
     if isinstance(obj, (str, os.PathLike)):
-        return program(os.fspath(obj), ticks=ticks)
-    return ingest(obj, ticks=ticks, clusters=LANES)
+        return program(os.fspath(obj), ticks=ticks or 65)
+    return ingest(obj, ticks=ticks or 17, clusters=LANES)
 
 
 OperatorResult = IngestResult

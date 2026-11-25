@@ -44,6 +44,15 @@
 #define LIT_BC_HAMMING_REDUCE  0x05
 #define LIT_BC_HALT            0x06
 
+/* lit flat: the six-item graph sequence.  The base VF graph F plus the
+ * local recurrence G_{i+1} = G_i o G_i gives F^2, F^4, F^8, F^16,
+ * F^32, F^64.  The step applies the last item; 2^6 = 64 is the 64/65
+ * halt edge.
+ *
+ * 6 is the optimal operation; DO NOT TOUCH IT.
+ * 6 is a static constant; DO NOT TOUCH IT. */
+#define LIT_FLAT 6
+
 typedef struct {
     PyObject_HEAD
     uint32_t n;        /* slots per cluster */
@@ -56,12 +65,24 @@ typedef struct {
     uint64_t *gain;    /* k*n */
     uint64_t *weight;  /* k*n */
     uint64_t *dist;    /* k, last per-cluster distance */
+    uint32_t *flat_src;   /* LIT_FLAT-item graph sequence, k*6*n */
+    uint64_t *flat_gain;  /* k*6*n */
+    uint32_t *flat_as;    /* n-word scratch for the recurrence */
+    uint32_t *flat_bs;
+    uint64_t *flat_ag;
+    uint64_t *flat_bg;
+    int flat_dirty;       /* the base graph changed; rebuild on the tick */
     Py_buffer ext;     /* writable caller buffer backing V, when has_ext */
     int has_ext;       /* ext is held and must be released */
     int pending;       /* a VF_TRANSFER awaits HAMMING_REDUCE */
     uint32_t bits;     /* L: symbol width, 1..64 */
     uint64_t mask;     /* (1<<L)-1, or ~0 for L=64 */
 } Machine;
+
+static void compose_flat(const uint32_t *sf, const uint64_t *gf,
+                         const uint32_t *sg, const uint64_t *gg,
+                         uint32_t *so, uint64_t *go,
+                         size_t count, uint32_t n);
 
 static inline uint64_t lit_popcount_u64(uint64_t x)
 {
@@ -80,6 +101,12 @@ static void machine_free_arrays(Machine *m)
     PyMem_Free(m->gain);
     PyMem_Free(m->weight);
     PyMem_Free(m->dist);
+    PyMem_Free(m->flat_src);
+    PyMem_Free(m->flat_gain);
+    PyMem_Free(m->flat_as);
+    PyMem_Free(m->flat_bs);
+    PyMem_Free(m->flat_ag);
+    PyMem_Free(m->flat_bg);
     m->a = NULL;
     m->b = NULL;
     m->V = NULL;
@@ -88,11 +115,18 @@ static void machine_free_arrays(Machine *m)
     m->gain = NULL;
     m->weight = NULL;
     m->dist = NULL;
+    m->flat_src = NULL;
+    m->flat_gain = NULL;
+    m->flat_as = NULL;
+    m->flat_bs = NULL;
+    m->flat_ag = NULL;
+    m->flat_bg = NULL;
 }
 
 static int machine_alloc(Machine *m, int own_state)
 {
     size_t count = (size_t)m->k * (size_t)m->n;
+    size_t n = (size_t)m->n;
 
     m->a = own_state ? PyMem_Malloc(count * sizeof(uint64_t)) : NULL;
     m->b = PyMem_Malloc(count * sizeof(uint64_t));
@@ -100,14 +134,22 @@ static int machine_alloc(Machine *m, int own_state)
     m->gain = PyMem_Malloc(count * sizeof(uint64_t));
     m->weight = PyMem_Malloc(count * sizeof(uint64_t));
     m->dist = PyMem_Malloc((size_t)m->k * sizeof(uint64_t));
+    m->flat_src = PyMem_Malloc(count * LIT_FLAT * sizeof(uint32_t));
+    m->flat_gain = PyMem_Malloc(count * LIT_FLAT * sizeof(uint64_t));
+    m->flat_as = PyMem_Malloc(n * sizeof(uint32_t));
+    m->flat_bs = PyMem_Malloc(n * sizeof(uint32_t));
+    m->flat_ag = PyMem_Malloc(n * sizeof(uint64_t));
+    m->flat_bg = PyMem_Malloc(n * sizeof(uint64_t));
     if ((own_state && !m->a) || !m->b || !m->src || !m->gain ||
-        !m->weight || !m->dist) {
+        !m->weight || !m->dist || !m->flat_src || !m->flat_gain ||
+        !m->flat_as || !m->flat_bs || !m->flat_ag || !m->flat_bg) {
         machine_free_arrays(m);
         PyErr_NoMemory();
         return -1;
     }
     m->V = m->a;               /* borrowed case sets V = ext.buf */
     m->prev = m->b;
+    m->flat_dirty = 1;
     memset(m->b, 0, count * sizeof(uint64_t));
     return 0;
 }
@@ -256,6 +298,37 @@ static int Machine_init(Machine *m, PyObject *args, PyObject *kwds)
 }
 
 /*
+ * The six-item graph sequence: the base VF graph F plus the local
+ * recurrence G_{i+1} = G_i o G_i gives F^2, F^4, F^8, F^16, F^32,
+ * F^64.  It is built once per wiring change; the step applies the last
+ * item, so one tick is F^64 and 2^6 = 64 is the 64/65 edge.
+ */
+static void machine_rebuild_flat(Machine *m)
+{
+    const uint32_t k = m->k;
+    const uint32_t n = m->n;
+    uint32_t *as = m->flat_as;
+    uint32_t *bs = m->flat_bs;
+    uint64_t *ag = m->flat_ag;
+    uint64_t *bg = m->flat_bg;
+
+    for (uint32_t cc = 0; cc < k; cc++) {
+        memcpy(as, m->src + (size_t)cc * n, (size_t)n * sizeof(uint32_t));
+        memcpy(ag, m->gain + (size_t)cc * n, (size_t)n * sizeof(uint64_t));
+        for (uint32_t c = 0; c < LIT_FLAT; c++) {
+            compose_flat(as, ag, as, ag, bs, bg, n, n);
+            { uint32_t *p = as; as = bs; bs = p; }
+            { uint64_t *p = ag; ag = bg; bg = p; }
+            memcpy(m->flat_src + ((size_t)cc * LIT_FLAT + c) * n, as,
+                   (size_t)n * sizeof(uint32_t));
+            memcpy(m->flat_gain + ((size_t)cc * LIT_FLAT + c) * n, ag,
+                   (size_t)n * sizeof(uint64_t));
+        }
+    }
+    m->flat_dirty = 0;
+}
+
+/*
  * VF_TRANSFER: next = F(V), then swap: V becomes the committed state and
  * prev keeps the snapshot.  Two arrays total (V and prev), not three.
  * Each cluster only touches its own slice, so the cluster loop is the
@@ -266,6 +339,9 @@ static void machine_transfer(Machine *m)
     const uint32_t k = m->k;
     const uint32_t n = m->n;
 
+    if (m->flat_dirty) {
+        machine_rebuild_flat(m);
+    }
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if (k > 1)
 #endif
@@ -273,8 +349,10 @@ static void machine_transfer(Machine *m)
         size_t base = (size_t)cc * n;
         const uint64_t *V = m->V + base;
         uint64_t *next = m->prev + base;
-        const uint32_t *src = m->src + base;
-        const uint64_t *gain = m->gain + base;
+        const uint32_t *src = m->flat_src +
+            ((size_t)cc * LIT_FLAT + (LIT_FLAT - 1)) * n;
+        const uint64_t *gain = m->flat_gain +
+            ((size_t)cc * LIT_FLAT + (LIT_FLAT - 1)) * n;
 
         for (uint32_t i = 0; i < n; i++) {
             next[i] = (V[src[i]] * gain[i]) & m->mask;
@@ -448,6 +526,7 @@ static PyObject *Machine_connect(Machine *m, PyObject *args, PyObject *kwds)
             m->weight[idx] = w;
         }
     }
+    m->flat_dirty = 1;
     Py_RETURN_NONE;
 }
 
@@ -536,6 +615,7 @@ static PyObject *Machine_graph(Machine *m, PyObject *args, PyObject *kwds)
         memcpy(m->gain + base, gain, (size_t)m->n * sizeof(uint64_t));
         memcpy(m->weight + base, weight, (size_t)m->n * sizeof(uint64_t));
     }
+    m->flat_dirty = 1;
     Py_INCREF(Py_None);
     result = Py_None;
 
@@ -651,6 +731,7 @@ static PyObject *Machine_ring(Machine *m, PyObject *Py_UNUSED(ignored))
             m->weight[base + i] = 1;
         }
     }
+    m->flat_dirty = 1;
     Py_RETURN_NONE;
 }
 
@@ -808,6 +889,7 @@ static PyObject *Machine_run_bytecode(Machine *m, PyObject *args)
                     m->gain[idx] = gain;
                     m->weight[idx] = weight;
                 }
+                m->flat_dirty = 1;
                 break;
             }
             case LIT_BC_BROADCAST:
@@ -873,6 +955,31 @@ out:
     return result;
 }
 
+/*
+ * VF map composition: the map is arrays, not a machine stack.
+ *
+ *     F(V)_i = V[s_i] * g_i          (self)
+ *     G(V)_i = V[r_i] * h_i          (other)
+ *     (G o F)(V)_i = V[s_{r_i}] * (g_{r_i} * h_i)
+ *
+ * so the composed wiring is src'[i] = s[r_i], gain'[i] = g[r_i] * h[i].
+ * One new machine holds the arrays; nothing is nested, and the state can
+ * be returned on the spot.
+ */
+static void compose_flat(const uint32_t *sf, const uint64_t *gf,
+                         const uint32_t *sg, const uint64_t *gg,
+                         uint32_t *so, uint64_t *go,
+                         size_t count, uint32_t n)
+{
+    for (size_t i = 0; i < count; i++) {
+        size_t base = (i / n) * (size_t)n;
+        size_t j = base + sf[i];    /* first map's source, same cluster */
+
+        so[i] = sg[j];              /* second map reads it */
+        go[i] = gg[j] * gf[i];
+    }
+}
+
 static PyMethodDef Machine_methods[] = {
     {"load", (PyCFunction)Machine_load, METH_VARARGS,
      "load(words) -> None\n\n"
@@ -894,7 +1001,8 @@ static PyMethodDef Machine_methods[] = {
      "Rewrite a whole cluster's wiring (or every cluster)."},
     {"step", (PyCFunction)Machine_step, METH_NOARGS,
      "step() -> list[int]\n\n"
-     "One tick: snapshot, F, reduce, commit.  Returns per-cluster d."},
+     "One tick: snapshot, the lit-flat F^64, reduce, commit.  Returns "
+     "per-cluster d."},
     {"run", (PyCFunction)(void (*)(void))Machine_run,
      METH_VARARGS | METH_KEYWORDS,
      "run(max_cycles=1024) -> (distances, cycles, converged)\n\n"
@@ -997,7 +1105,8 @@ static PyTypeObject MachineType = {
     .tp_basicsize = sizeof(Machine),
     .tp_dealloc = (destructor)Machine_dealloc,
     .tp_flags = Py_TPFLAGS_DEFAULT,
-    .tp_doc = "LIT Machine: clusters x slots, VF graph + strict-less Hamming",
+    .tp_doc = "LIT Machine: clusters x slots, lit flat (6-item graph "
+              "sequence) + strict-less Hamming",
     .tp_methods = Machine_methods,
     .tp_getset = Machine_getset,
     .tp_init = (initproc)Machine_init,

@@ -89,5 +89,10 @@ def ingest(obj, ticks=1, clusters=1):
         raise ValueError("empty bytecode")
     m = LitMachine(words * clusters, n=n, L=L, clusters=clusters)
     m.graph([0] + list(range(n - 1)), [1] * n)
-    distances = [m.step()[0] for _ in range(ticks)]
+    distances = []
+    for _ in range(ticks):
+        d = m.step()[0]
+        distances.append(d)
+        if d == 0:                 # the natural halt; <= L+1 ticks
+            break
     return IngestResult(words, m._v0, distances, ticks, L=L)

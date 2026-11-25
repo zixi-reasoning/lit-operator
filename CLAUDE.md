@@ -81,7 +81,12 @@ through, not a cut-down model.  `Run LIT` defaults to guest run.
 memory, a guest of G bytes costs G, not 2G; `d` is the strict-less
 Hamming.  `lit.feed.compact=1` keeps the old RAM+BIOS/ROM+operator
 compact window for comparison.  Root exposure is the P2 read-only SATA
-disk, not a copied window.  There is no guest instruction decoding, no AST classifier, and
+disk, not a copied window.
+
+`Run LIT (feed)` passes `lit.feed.panel=1`; `init` runs `htop` (or `top`)
+as a console child while the feed runs, and `lit.htop(fn)` runs the
+operator under the same tool.  There is no custom Python UI: Python is
+the dumb execution port, htop is the screen.  There is no guest instruction decoding, no AST classifier, and
 no second compute engine.
 
 The ring is forward and in place: one uint64 array, `next[i] = V[i-1]`,
@@ -114,8 +119,9 @@ p2  fixed ext4  LITROOT    /: LIT rootfs, /boot/vmlinuz-$kver,
 p3  rest raw    LITGUEST   no host filesystem; QEMU's whole SATA disk
 ```
 
-The final GRUB menu has `Run LIT` (default 0) and, when the guest image is
-present, `Install guest OS in QEMU`:
+The final GRUB menu has `Run LIT` (default 0), `Run LIT (feed,
+diagnostic)`, and, when the guest image is present, `Install guest OS in
+QEMU`:
 
 ```text
 linux /boot/vmlinuz-$kver root=PARTUUID=... ro console=tty0 \
@@ -170,6 +176,7 @@ the LIT extension, not a distribution.
 | `lit/__init__.py` | Python API: `litmachine`, `step`, `run`, bytecode assembler, `execute`; one `LitMachine` with a uint64 symbol |
 | `lit/ingest.py` | CPython 16-bit code units -> LIT variables, shift graph |
 | `lit/program.py` | ELF / live-PID debug feed; `feed_guest` ticks the guest RAM in place (compact window optional), `expose` gates the compact operator window |
+| `lit/operator`/`lit` | the one universal entry: callable/code/bytes/ELF/PID; `ticks=0` walks at most L+1 (17 bytecode, 65 whole) and halts at d=0 |
 | `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
 | `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny; KVM/AHCI, root exposure, guest run/feed |
 | `linuxLIT/install.py` | P1/P2/P3 installer: P3 raw LITGUEST, auto disk selection, ERASE, GRUB, EFI |
@@ -190,6 +197,14 @@ the LIT extension, not a distribution.
 - The `.so` owns the machine; Python only feeds it.
 - VF struct + reconnect + Hamming are the product; everything else is
   plumbing.
+- lit flat: the machine wraps one VF graph into the six-item graph
+  sequence `F^2, F^4, F^8, F^16, F^32, F^64` by the local recurrence
+  `G_{i+1}=G_i∘G_i`; one tick applies the last item (F^64).  6 is the
+  optimal operation; do not touch it.  6 is a static constant
+  (`LIT_FLAT`); do not touch it.  This is function composition into a
+  heap, not numeric power and not floating point.  The Python side and
+  the system side do not change; `lit.operator` is still the one dumb
+  interface.
 - Python bytecode: one 16-bit code unit is one LIT variable, broadcast
   over 1024 lanes; no width choice, no packing, no classification.
 - System disk: P1 ESP + P2 LITROOT + P3 LITGUEST; P3 is the only whole
@@ -225,18 +240,29 @@ the LIT extension, not a distribution.
   `/dev/kvm` exists, TCG `-cpu max` otherwise. The feed mode (`-S`) is
   the LIT-only path; the default `Run LIT` runs the guest. No second
   compute engine, no guest instruction decoder.
-- The installed GRUB has `Run LIT` (default 0) and, when
-  `/opt/lit/guest.img` exists, `Install guest OS in QEMU`. The ISO has
-  install + live entries; the current distro's GRUB only carries the
-  dev-only install entry.
+- The installed GRUB has `Run LIT` (default 0), `Run LIT (feed,
+  diagnostic)`, and, when `/opt/lit/guest.img` exists, `Install guest OS
+  in QEMU`. The ISO has install + live + feed entries; the current
+  distro's GRUB only carries the dev-only install entry.
 - The kernel is upstream Linux (`KERNEL_REF=stable|master`, or
   `KERNEL_SRC`), built by `build.sh`; no distro kernel/config is copied.
+- Diagnostics use the system tool: `Run LIT (feed)` calls htop/top
+  directly; no stdlib panel, no psutil, no extra daemon.
+- The operator is the one interface: `lit.operator` (and `lit /path`)
+  accepts callable/code/bytes/ELF/PID; `ticks=0` is the strict-less
+  bound (≤17 bytecode, ≤65 whole program) and the machine halts at d=0.
+  There is no per-program port; `lit /usr/bin/htop` is the same entry as
+  a lambda.
 - CPU-first democratization: the operator runs on the user's CPU and the
   memory they have; no CUDA/GPU/remote dependency. An i3 must see an
-  effect. Guest size follows `MemTotal`; the extension is built with
-  `-march=native`; the installer QEMU memory follows the host, not a
-  hardcoded server. 64x64/per-core/register scheduling is later
-  constrained optimization, not a new mathematical core.
+  effect. The first hardware gate is an i3-class machine, not the R9.
+  Guest size follows `MemTotal`; the extension is built with
+  `-march=native` on the target (cross-build with `LIT_MARCH=x86-64-v2`
+  for the SSE4.2 floor or `x86-64-v3` for AVX2); the installer QEMU
+  memory follows the host, not a hardcoded server. The kernel config
+  carries both `KVM_AMD` and `KVM_INTEL`. 64x64/per-core/register
+  scheduling is later constrained optimization, not a new mathematical
+  core.
 - No frame-evaluation takeover: CPython frame evaluation is the host's
   internal scheduling; lit is the final execution ABI. Do not install
   `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not
