@@ -1,4 +1,15 @@
-"""Whole-program feeding: the program's own mappings go to the operator.
+"""Whole-program feeding: the second idiot eats the program image itself.
+
+Two idiots run every program.  The first idiot is the CPU; it drives the
+Linux kernel (the first operator layer) to run LIT's low-level bytecode.
+The second idiot is LIT, and this module is its whole-program mouth: an
+ELF's PT_LOAD segments, a live process's readable mappings, or the guest
+RAM shared-memory file fed to QEMU are read as raw bytes, shattered into
+64-bit LIT variables (QEMU's instantiated 16-bit code units included),
+and fed to the VF machine.  The mapping records (address range,
+permissions, path, clock) stay next to the result.  ``lit flat`` is the
+6-item graph sequence F^2..F^64, the 64x apply.  Not Apple-exclusive:
+any x86 Linux kernel plus this userland is enough.
 
 【物化后的 guest 把所有物理&虚拟设备 mapping 冻结扭结】
      -> lit 在每个石英步上

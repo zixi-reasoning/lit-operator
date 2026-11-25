@@ -1,15 +1,20 @@
-"""lit — run anything through the LIT machine.
+"""lit — the second idiot's command line: run anything through the machine.
 
     lit program.py            # compile to bytecode, one code unit per variable
     lit /usr/bin/htop         # an ELF is fed as raw bytes, not decoded
     lit program.py -t 4       # four machine ticks
     lit -                      # read the source from stdin
 
-The machine does not execute Python semantics.  It takes the compiled
-bytecode or the raw program image, one symbol per LIT variable, runs the
-same VF graph, and reports the strict-less Hamming per tick plus the final
-table.  ticks=0 (default) is the strict-less bound: <=17 for bytecode,
-<=65 for a whole program; the machine halts at d=0.
+The first idiot is the CPU, which runs this process and the Linux kernel
+under it.  LIT is the second idiot, and this command is its one dumb
+door.  The machine does not execute Python semantics.  It takes the
+compiled high-level bytecode or the raw program image, one symbol per
+LIT variable, runs the same VF graph over 64-bit symbols broadcast to
+every cluster, and reports the strict-less Hamming per tick plus the
+final table.  ticks=0 (default) is the strict-less bound: <=17 for
+bytecode, <=65 for a whole program; the machine halts at d=0.  ``lit
+flat`` is the 6-item graph sequence F^2..F^64, the 64x apply.  Not
+Apple-exclusive: any x86 Linux kernel plus this userland.
 """
 import argparse
 import sys

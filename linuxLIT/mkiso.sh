@@ -1,14 +1,24 @@
 #!/bin/bash
-# Build a hybrid Linux LIT install/live ISO from the upstream kernel and
-# the install initramfs.  The ISO carries the LIT rootfs, not a distro.
+# Linux LIT: the two-idiots assembler, part two: the ISO.
+#
+# mkiso.sh takes the two idiots built by build.sh and packs them into one
+# hybrid install/live ISO: the first idiot (the upstream Linux kernel)
+# and the second idiot (the LIT userland: Miniconda + CPython + lit, with
+# /init + /lit as the only ABI above the kernel).  The ISO carries the
+# LIT rootfs, not a distro.
 #
 #   ./linuxLIT/mkiso.sh                 # build (stable upstream kernel)
 #   KERNEL_REF=master ./linuxLIT/mkiso.sh
 #   LIT_SKIP_BUILD=1 OUT_DIR=img ./linuxLIT/mkiso.sh
 #
-# BIOS + UEFI El Torito, dd-able to a USB stick.  The install entry passes
+# BIOS + UEFI El Torito, dd-able to a USB stick: burn it, boot it, and
+# the two idiots spread to any x86 machine.  The install entry passes
 # lit.install=auto + lit.medium=LABEL=LITINSTALL; the live entry boots the
 # same rootfs in system mode (guest on LITGUEST, no host OS).
+#
+# Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
+# KERNEL_SRC) plus the LIT userland is enough; the operation level is
+# Apple (KISS, one dumb interface), not the hardware.
 set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -24,11 +34,15 @@ die() { printf 'linuxlit-iso: %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = Linux ] || die "run on the Fedora/Linux build host, not $(uname -s)"
 [ "$(uname -m)" = x86_64 ] || die "the ISO target is x86_64"
-for t in grub2-mkrescue grub2-script-check xorriso mformat; do
+grub_mkrescue=$(command -v grub2-mkrescue || command -v grub-mkrescue || true)
+grub_script_check=$(command -v grub2-script-check || command -v grub-script-check || true)
+[ -n "$grub_mkrescue" ] || die "missing grub2-mkrescue/grub-mkrescue"
+[ -n "$grub_script_check" ] || die "missing grub2-script-check/grub-script-check"
+for t in xorriso mformat; do
     command -v "$t" >/dev/null || die "missing $t"
 done
 [ -d /usr/lib/grub/x86_64-efi ] && [ -d /usr/lib/grub/i386-pc ] ||
-    die "missing GRUB module trees (grub2-efi-x64-modules + grub2-pc-modules)"
+    die "missing GRUB module trees (grub-efi-amd64-bin + grub-pc-bin)"
 
 if [ "${LIT_SKIP_BUILD:-0}" != 1 ]; then
     KERNEL_REF="${KERNEL_REF:-stable}" "$here/build.sh"
@@ -43,8 +57,8 @@ initrd="$root/build/linuxlit-install-$kver.img"
 [ -f "$kernel" ] || die "missing upstream kernel: $kernel"
 [ -f "$initrd" ] || die "missing install initramfs: $initrd"
 
-say "kernel: $kernel"
-say "initramfs: $initrd"
+say "first idiot: $kernel"
+say "second idiot: $initrd"
 say "staging $stage"
 rm -rf "$stage"
 mkdir -p "$stage/boot/grub" "$stage/boot/grub2"
@@ -100,11 +114,11 @@ menuentry 'Run Linux LIT (feed, serial)' --class linux {
 }
 EOF
 cp "$stage/boot/grub/grub.cfg" "$stage/boot/grub2/grub.cfg"
-grub2-script-check "$stage/boot/grub/grub.cfg"
+"$grub_script_check" "$stage/boot/grub/grub.cfg"
 
-say "building $out"
+say "assembling the two idiots into $out"
 rm -f "$out" "$out.sha256"
-grub2-mkrescue -o "$out" -volid "$volid" "$stage"
+"$grub_mkrescue" -o "$out" -volid "$volid" "$stage"
 
 say "verifying $out"
 xorriso -indev "$out" -report_el_torito plain 2>/dev/null |
@@ -123,8 +137,8 @@ zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
     die "install initramfs is missing a required file"
 sha256sum "$out" >"$out.sha256"
 
-say "ISO: $out ($(du -h "$out" | cut -f1))"
+say "two-idiots ISO: $out ($(du -h "$out" | cut -f1))"
 say "sha256: $(cut -d' ' -f1 "$out.sha256")"
-say "dd: sudo dd if=$out of=/dev/sdX bs=16M iflag=fullblock oflag=direct conv=fsync status=progress"
-say "macOS: diskutil unmountDisk /dev/diskN; sudo dd if=$out of=/dev/rdiskN bs=4m; sync"
+say "burn to USB: sudo dd if=$out of=/dev/sdX bs=16M iflag=fullblock oflag=direct conv=fsync status=progress"
+say "macOS burn: diskutil unmountDisk /dev/diskN; sudo dd if=$out of=/dev/rdiskN bs=4m; sync"
 say "QEMU: qemu-system-x86_64 -machine q35 -m ${LIT_MEM:-8192} -smp 4 -cdrom $out -boot d -serial stdio -display none"

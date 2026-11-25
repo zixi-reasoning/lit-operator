@@ -1,10 +1,29 @@
 """Install Linux LIT onto one whole disk, replacing whatever is there.
 
+The installer assembles the two idiots on one disk.  The first idiot is
+the classic CPU: it executes the low-level bytecode (64-bit
+instructions, 32-bit immediate fields) and drives the Linux kernel, the
+first operator layer.  The second idiot is LIT: the only userland above
+that kernel is ``/init`` + ``/lit``, and LIT executes Python's
+high-level bytecode -- a whole callable/code/bytes object, an ELF, a
+live PID, even QEMU's 16-bit code units -- in <=65 strict-less steps on
+64-bit symbols, across parallel clusters; ``lit flat`` is the 6-item
+graph sequence F^2..F^64, the 64x apply.  QEMU is the guest's machine.
+LIT runs the high-level bytecode; the CPU runs LIT's low-level bytecode
+through the kernel.  The operation level is Apple (KISS, one dumb
+interface), not Apple hardware.
+
 The disk is partitioned into three territories before anything is written:
 
     p1   1 GiB vfat  LITEFI     ESP: GRUB, BOOTX64.EFI
     p2   fixed ext4  LITROOT    LIT rootfs, kernel, guest image (hidden)
     p3   rest  raw   LITGUEST   the one whole disk exposed to QEMU
+
+P1 boots the first idiot's kernel; P2 carries the second idiot's
+userland (``/init`` + ``/lit``) and the upstream kernel image; P3 is
+left raw as the guest's machine.  Once written, the system disk -- or
+the USB it was burned to -- spreads the two idiots to any x86 machine
+that boots it.
 
 The LIT root (p2) and the ESP (p1) are never attached to QEMU by default.
 QEMU only receives p3 as a whole SATA/AHCI disk, so a guest installer sees
@@ -478,6 +497,7 @@ def copy_rootfs():
 
 
 def install_kernel():
+    """Copy the upstream kernel image: the first idiot's half of the disk."""
     src = "/opt/lit/vmlinuz-" + KVER
     if not os.path.exists(src):
         raise FileNotFoundError(src)
@@ -494,7 +514,12 @@ def install_kernel():
 
 
 def make_boot_initramfs(out):
-    """Pack the installed rootfs into the initramfs this disk will boot."""
+    """Pack the installed rootfs into the initramfs this disk will boot.
+
+    The boot initramfs is generated from the installed rootfs, so the
+    second idiot (``/init`` + ``/lit``) travels as one image; there is
+    no second rootfs to keep in sync.
+    """
     global LAST_STAGE
     LAST_STAGE = "boot-initramfs"
     find = subprocess.Popen(
@@ -524,10 +549,12 @@ def make_boot_initramfs(out):
 
 
 def prepare_guest(p3):
+    """P3 is the guest's machine: leave it raw, QEMU gets it whole."""
     say("guest disk: %s (raw whole disk; QEMU gets only this partition)" % p3)
 
 
 def write_grub_cfg(fs_uuid, part_uuid):
+    """Write the menu that boots the first idiot and, via init=, the second."""
     global LAST_STAGE
     LAST_STAGE = "grub.cfg"
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
@@ -610,6 +637,11 @@ def reboot():
 
 
 def run(spec):
+    """Assemble the two idiots onto one whole disk, then reboot.
+
+    The USB or system disk written here spreads them to any x86 machine
+    that boots it.
+    """
     global LAST_STAGE, TOUCHED
     LAST_STAGE = "select"
     TOUCHED = False

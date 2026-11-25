@@ -70,6 +70,20 @@ LIT 的计算语义不依赖特定处理器品牌。不同硬件平台可以实�
 
 三层之间不需要通过网络协议或完整设备模拟器通信，能够在同一个用户进程地址空间中进行函数调用与数据交换。
 
+### 两个傻子：物理字节码与高级字节码
+
+第一个傻子是经典现代 CPU：64 位指令、32 位立即数/指令字段；所有操作系统都在它上面跑；它把一切拆成 64 位的加加减减。Python 要先把程序变成它能理解的低级字节码，所以慢到秒级。
+
+第二个傻子是 LIT：只懂 Python 编译出来的巨大型字节码。Python 可以把整个函数对象、程序对象、整个程序（QEMU 被实例化后的 16 位 code unit 也是）变成字节码；LIT 在 64 位符号、65 步 strict-less 上界内把它穷出来，并且能并行（cluster 广播）。它是万能字节码傻子。
+
+分工：LIT 执行高级字节码；CPU 通过 Linux 内核执行 LIT 的低级字节码。CPU 驱动 Linux 内核；内核是第一层算子层；上面只有一个 ABI 用户态 `/init` + `/lit`（第二个傻子）；QEMU 只是 guest 的机器。两个傻子配合就是指令怪物：CPU 的墙钟时间下降，LIT 的 64 倍速 apply（lit flat 的 6 项图序列 F^64）把高级程序压成一次 apply；高性能计算不必上显卡。
+
+这不是苹果独占：任何 x86 Linux 内核（upstream stable/master，或 `KERNEL_SRC`）拉下来，装上 LIT 算子、开一个用户态，第二个傻子就位；操作水平是苹果标准（KISS、傻瓜接口），不是苹果硬件。
+
+**林纳斯的内核一行都不要改。** Linux 负责把用户态程序分发到所有物理设备、榨干硬件（林纳斯传信算法）；这一层已经玩了三十多年，不要去挑战。LIT 是代数处理器：VF 图 + strict-less 汉明 + 65 步 + lit flat 的 F^64 64× apply。产品宣纸就是：在 Linus 的内核上跑我们的代数结构，1+1>3、1+1>英伟达；墙钟绝对时间是唯一裁判。CPU 不是傻子——它是图灵机，GPU 也要过 CPU；显卡再快，CPU 跟不上也没用。
+
+CPU 是主板调度器，所有物理设备都过它；CUDA GPU 可以插，CPU + GPU 1+1 打更大的；但 CPU 降频，整个主板和 wall-clock 都跟不上。LIT 的代数结构用物理晶振/石英/强钟（`CLOCK_MONOTONIC` 的 `_clock_word`）来 tick，不用 QEMU 的内部时钟；feed 时 QEMU 是 `-S` 暂停的，宿主在原地 tick guest RAM。
+
 ## 三、Python 执行入口
 
 LIT 对外提供简洁的 Python 接口。
@@ -255,11 +269,13 @@ P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AH
 
 ### 上游内核与物理映射
 
-产品内核来自 upstream Linux，而不是 Fedora/Debian/Ubuntu 的内核：`build.sh` 拉最新 stable 或 Linus 的 master 夜更（也可用 `KERNEL_SRC` 指向已有源码树），用 `linuxLIT/kernel.config` 最小片段编译 `bzImage` 和模块，写入 `build/kver`。构建机的发行版只提供 gcc/make 工具链；不复制发行版内核、config、补丁或 `/lib/modules`。
+产品内核来自 upstream Linux，而不是 Fedora/Debian/Ubuntu 的内核：`build.sh` 拉最新 stable 或 Linus 的 master 夜更（也可用 `KERNEL_SRC` 指向已有源码树），用 `linuxLIT/kernel.config` 最小片段编译 `bzImage` 和模块，写入 `build/kver`。构建机或构建容器只提供 gcc/make、GRUB、QEMU 工具链；不复制发行版内核、config、补丁或 `/lib/modules`。
+
+构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品仍然是 upstream Linux + Miniconda + QEMU + LIT；容器里的 Debian 不会被复制进产品。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。64G U 盘的系统盘大小由 `--system-size` 或闪存盘自动决定。
 
 物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘；CPU 用 KVM `-cpu host` 和全部逻辑核，把整个物理 CPU 特征集交给 guest（无 KVM 时才退回 TCG `-cpu max`）。不做 9p/virtiofs 文件共享，不用阉割 CPU，不做第二套计算引擎。
 
-内核裁剪的最高含义是：保留 Linux 底层，删掉发行版上层包装，只留一个用户态程序（LIT nanny + QEMU）。guest 的 Arch 或任何其他 OS 与宿主无关；P3 是 OS-agnostic 的整盘。
+内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面只有一个 ABI 用户态 `/init` + `/lit`，负责把 LIT 这个赛博字节码大怪物跑起来，QEMU 只是 guest 的机器。不接不必要的外设，不复制发行版包装；guest 的 Arch/Alpine 与宿主无关，P3 是 OS-agnostic 的整盘。`stub.sh` 可以把整条苹果流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 64G U 盘，R9 上量 ns。
 
 ### CPU-first 与教育民主化
 

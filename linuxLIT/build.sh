@@ -1,18 +1,30 @@
 #!/bin/bash
-# Linux LIT: the minimal ABI, the installer, and the boot image.
+# Linux LIT: the two-idiots assembler, part one.
 #
-# The rootfs is Miniconda3 + CPython + the lit extension, built with the
-# Miniconda Python's own headers.  There is no busybox, no dnf5 and no
-# distribution: /init is a Python script (PID 1) that either installs LIT
-# onto a whole disk or runs the system nanny.
+# The first idiot is the classic modern CPU running the upstream Linux
+# kernel.  It executes the low-level bytecode: 64-bit instructions,
+# 32-bit immediates/instruction fields; it cracks everything into 64-bit
+# add/subtract.  The kernel is the first operator layer: the CPU drives
+# it to run LIT's low-level bytecode.  It is NOT the build host's distro
+# kernel; it is built from the pure upstream Linux tree (latest stable,
+# or Linus's nightly master), with linuxLIT/kernel.config as a minimal
+# fragment.  The build host's distro supplies only gcc/make; no distro
+# kernel, config, or patches are copied into the product.
 #
-# The kernel is NOT the build host's distro kernel.  It is built from the
-# pure upstream Linux tree (latest stable, or Linus's nightly master),
-# with linuxLIT/kernel.config as a minimal fragment.  The build host's
-# distro supplies only gcc/make; no distro kernel, config, or patches are
-# copied into the product.
+# The second idiot is LIT, the universal bytecode idiot.  It executes
+# Python's high-level bytecode: Python turns a whole callable/code/bytes
+# object, an ELF, a live PID, even QEMU's 16-bit code units into
+# bytecode, and LIT grinds it out over 64-bit symbols in <=65
+# strict-less steps, broadcast across parallel clusters.  lit flat gives
+# the 64x apply: the 6-item graph sequence F^2..F^64.  Its userland is
+# the only ABI above the kernel: Miniconda + CPython + the lit
+# extension, with /init (PID 1) + /lit; there is no busybox, no dnf5
+# and no distribution.
 #
-# build.sh produces the install initramfs:
+# build.sh assembles the two idiots: it pulls, configures and makes the
+# first idiot (the upstream Linux kernel), installs the second idiot
+# (Miniconda + /init + /lit + QEMU + lit), and packs the install
+# initramfs:
 #   build/linuxlit-install-$kver.img  the whole rootfs, the upstream
 #       kernel, install.py, and the partition/mkfs/rsync/GRUB tools.
 #       The installer writes P1 ESP / P2 LITROOT / P3 LITGUEST; P3 is the
@@ -20,6 +32,10 @@
 #
 # The only storage is LITGUEST, a raw partition; never a qcow2 and never a
 # host filesystem share.
+#
+# Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
+# KERNEL_SRC) plus the LIT userland is enough; the operation level is
+# Apple (KISS, one dumb interface), not the hardware.
 set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -28,28 +44,39 @@ work=${LINUXLIT_DIR:-"$root/.linuxLIT"}
 rootfs="$work/rootfs"
 cache="$work/cache"
 prefix="$rootfs/opt/miniconda3"
-url=${MINICONDA_URL:-https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh}
+url=${MINICONDA_URL:-https://mirror.sysu.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh}
 installer="$cache/Miniconda3-latest-Linux-x86_64.sh"
 
 say() { printf 'linuxLIT: %s\n' "$*"; }
 
+# Every burn starts from an empty work tree: never reuse a stale rootfs,
+# package cache, kernel tree, or half-installed Miniconda prefix.  On a
+# macOS virtiofs mount Finder can drop .DS_Store back into a directory
+# between the last unlink and the rmdir ("Directory not empty"); a retry
+# always wins that race.
+for _ in 1 2 3 4 5; do
+    rm -rf "$work" && break
+    sleep 0.2
+done
+rm -rf "$work"
 mkdir -p "$cache" "$rootfs/opt"
 
 if [ ! -x "$prefix/bin/python" ]; then
+    rm -rf "$prefix"
     [ -f "$installer" ] || curl -fL --retry 3 -o "$installer" "$url"
-    say "installing Miniconda into $prefix"
+    say "second idiot: installing Miniconda into $prefix"
     bash "$installer" -b -p "$prefix" >/dev/null
 fi
-# The package cache is not part of the runtime.  The rootfs is Miniconda
-# + CPython + lit and the glibc the interpreter needs; there is no
-# distribution, no shell, no init system.
-rm -rf "$prefix/pkgs"/*
+# The package cache is not part of the runtime, but it is also the
+# hardlink source for the base environment: do not rm it.  The rootfs is
+# Miniconda + CPython + lit and the glibc the interpreter needs; there is
+# no distribution, no shell, no init system.
 py="$prefix/bin/python"
-say "python: $("$py" -c 'import platform; print(platform.python_version())')"
+say "second idiot python: $("$py" -c 'import platform; print(platform.python_version())')"
 
 # numpy is the clock-race baseline; keep it in the ABI.
 if ! "$py" -c 'import numpy' >/dev/null 2>&1; then
-    say "installing numpy"
+    say "second idiot: installing numpy"
     "$py" -m pip install --no-input numpy >/dev/null
 fi
 
@@ -110,7 +137,7 @@ inc=$("$py" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
 suffix=$("$py" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
 mkdir -p "$rootfs/opt/lit/lit"
 march=${LIT_MARCH:-native}
-say "building lit$suffix (march=$march)"
+say "second idiot: building lit$suffix (march=$march)"
 gcc -O3 -march="$march" -std=c11 -fPIC -shared -fopenmp -I"$inc" \
     -o "$rootfs/opt/lit/lit/_lit$suffix" "$root/lit/_lit.c"
 copy_runtime_deps "$rootfs/opt/lit/lit/_lit$suffix"
@@ -134,7 +161,7 @@ fi
 if [ -n "${GUEST_IMAGE:-}" ]; then
     [ -f "$GUEST_IMAGE" ] || { say "missing GUEST_IMAGE: $GUEST_IMAGE"; exit 1; }
     cp -f "$GUEST_IMAGE" "$rootfs/opt/lit/guest.img"
-    say "guest image: $rootfs/opt/lit/guest.img ($(du -h "$GUEST_IMAGE" | cut -f1))"
+    say "QEMU guest image: $rootfs/opt/lit/guest.img ($(du -h "$GUEST_IMAGE" | cut -f1))"
 else
     rm -f "$rootfs/opt/lit/guest.img"
 fi
@@ -142,21 +169,35 @@ fi
 # The guest disk is a raw partition (LITGUEST), not a file; the installer
 # creates it on the target disk.  Nothing is preallocated here.
 
-say "rootfs: $rootfs ($(du -sh "$rootfs" | cut -f1))"
+say "second idiot rootfs: $rootfs ($(du -sh "$rootfs" | cut -f1))"
 
 # --- installer tools ---------------------------------------------------
 # The install initramfs partitions, formats, copies and installs GRUB on
 # the target disk.  These are the only host binaries in the image; the
 # installer itself is Python (install.py).
 say "installing installer tools"
-for t in /usr/sbin/grub2-install /usr/sbin/grub2-mkimage \
-         /usr/bin/grub2-mkimage /usr/sbin/parted \
+for t in /usr/sbin/grub2-install /usr/sbin/grub-install \
+         /usr/sbin/grub2-mkimage /usr/bin/grub2-mkimage \
+         /usr/bin/grub-mkimage /usr/sbin/grub2-probe \
+         /usr/sbin/grub-probe /usr/sbin/grub2-mkdevicemap \
+         /usr/sbin/grub-mkdevicemap /usr/sbin/parted \
          /usr/sbin/mkfs.ext4 /usr/sbin/mkfs.vfat /usr/sbin/mkfs.fat \
          /usr/bin/rsync /usr/bin/cpio /usr/bin/zstd /usr/bin/blkid \
-         /usr/sbin/blkid /usr/sbin/efibootmgr /usr/bin/find /usr/bin/du \
+         /usr/sbin/blkid /usr/sbin/efibootmgr /usr/bin/efibootmgr \
+         /usr/bin/find /usr/bin/du \
          /usr/sbin/wipefs /usr/bin/wipefs /usr/sbin/blockdev \
-         /usr/bin/blockdev /usr/bin/htop; do
+         /usr/bin/blockdev /usr/bin/htop /usr/bin/mount /usr/bin/umount; do
     copy_tool "$t"
+done
+# Debian names the GRUB tools grub-*; the installer calls grub2-install.
+for pair in "grub-install grub2-install" "grub-mkimage grub2-mkimage" \
+            "grub-probe grub2-probe" "grub-mkdevicemap grub2-mkdevicemap"; do
+    set -- $pair
+    for d in /usr/sbin /usr/bin; do
+        if [ -e "$rootfs$d/$1" ] && [ ! -e "$rootfs$d/$2" ]; then
+            ln -s "$1" "$rootfs$d/$2"
+        fi
+    done
 done
 # The installer cannot complete without these; copy_tool only warns.
 for req in find du parted mkfs.ext4 mkfs.vfat rsync cpio zstd blkid \
@@ -181,7 +222,7 @@ else
     say "missing /usr/lib/grub/x86_64-efi; GRUB install will fail"
 fi
 
-# --- upstream Linux kernel (not a distro kernel) ----------------------
+# --- the first idiot: the upstream Linux kernel -----------------------
 # The installed kernel is built from the pure upstream tree.  The build
 # host's distro supplies only gcc/make; no distro kernel, config, or
 # patches are copied into the product.  KERNEL_SRC points at an existing
@@ -193,7 +234,7 @@ kernel_repo=${KERNEL_REPO:-"https://git.kernel.org/pub/scm/linux/kernel/git/torv
 
 if [ ! -d "$kernel_src" ]; then
     if [ "$kernel_ref" = master ] || [ "$kernel_ref" = torvalds ]; then
-        say "fetching upstream Linux (torvalds master, depth 1)"
+        say "first idiot: fetching upstream Linux (torvalds master, depth 1)"
         git clone --depth 1 "$kernel_repo" "$kernel_src"
     else
         if [ "$kernel_ref" = stable ]; then
@@ -206,21 +247,36 @@ if [ ! -d "$kernel_src" ]; then
         tarball="$cache/linux-$version.tar.xz"
         [ -f "$tarball" ] || curl -fL --retry 3 -o "$tarball" \
             "https://cdn.kernel.org/pub/linux/kernel/v$major.x/linux-$version.tar.xz"
-        tar -C "$work" -xf "$tarball"
+        # GNU tar 1.35 on the macOS virtiofs share returns EACCES for the
+        # tarball's symlink entries and leaves 0-mode placeholders behind
+        # (the same archive extracts correctly with Python's tarfile and
+        # with macOS bsdtar).  Use Python's tarfile, which goes through
+        # plain symlink(2) and works on every host we build on.
+        python3 - "$tarball" "$work" <<'PY'
+import sys
+import tarfile
+
+src, dst = sys.argv[1], sys.argv[2]
+with tarfile.open(src) as t:
+    try:
+        t.extractall(dst, filter="fully_trusted")
+    except TypeError:      # Python < 3.12 has no extraction filters
+        t.extractall(dst)
+PY
         kernel_src="$work/linux-$version"
     fi
 fi
 [ -d "$kernel_src" ] || { say "missing kernel source: $kernel_src"; exit 1; }
-say "kernel source: $kernel_src"
-say "kernel: configuring a minimal LIT kernel (no distro config)"
+say "first idiot source: $kernel_src"
+say "first idiot: configuring a minimal LIT kernel (no distro config)"
 make -C "$kernel_src" ARCH=x86_64 defconfig
 "$kernel_src/scripts/kconfig/merge_config.sh" -m \
     "$kernel_src/.config" "$here/kernel.config"
 make -C "$kernel_src" ARCH=x86_64 olddefconfig
-say "kernel: building bzImage + modules"
+say "first idiot: building bzImage + modules"
 make -C "$kernel_src" ARCH=x86_64 -j"$(nproc)" bzImage modules
 kver=$(make -C "$kernel_src" ARCH=x86_64 -s kernelrelease)
-say "kernel: $kver"
+say "first idiot kernel: $kver"
 mkdir -p "$root/build"
 printf '%s\n' "$kver" > "$root/build/kver"
 make -C "$kernel_src" ARCH=x86_64 INSTALL_MOD_PATH="$rootfs" \
@@ -229,8 +285,8 @@ depmod -b "$rootfs" "$kver"
 install -D -m 0644 "$kernel_src/arch/x86/boot/bzImage" \
     "$rootfs/opt/lit/vmlinuz-$kver"
 
-# --- installer, init, source tree --------------------------------------
-say "installing the installer and the LIT userland"
+# --- the second idiot: installer, init, source tree -------------------
+say "assembling the second idiot: installer, /init, /lit"
 install -m 0755 "$here/install.py" "$rootfs/opt/lit/install.py"
 install -m 0755 "$here/init" "$rootfs/init"
 install -m 0755 "$here/lit" "$rootfs/lit"
@@ -243,7 +299,7 @@ mkdir -p "$rootfs/opt/lit/repo"
 rsync -a --delete \
     --exclude '.linuxLIT/' --exclude 'build/' --exclude 'litfs/' \
     --exclude 'live/' --exclude '__pycache__/' --exclude '*.so' \
-    --exclude '*.egg-info/' --exclude 'img/' \
+    --exclude '*.egg-info/' --exclude 'img/' --exclude '.DS_Store' \
     "$root/" "$rootfs/opt/lit/repo/"
 
 # --- modules ----------------------------------------------------------
@@ -252,7 +308,7 @@ rsync -a --delete \
 # running kernel.  Built-ins need no entry; finit_module gets the rest.
 mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk kvm kvm_amd kvm_intel ext4 vfat efivarfs"}
 
-say "collecting modules from the upstream tree"
+say "first idiot: collecting modules from the upstream tree"
 mkdir -p "$rootfs/opt/lit"
 : >"$work/modules.list"
 for m in $mods; do
@@ -260,17 +316,18 @@ for m in $mods; do
         awk '/^insmod/{print $2}' || true
 done | awk '!seen[$0]++' >"$work/modules.list"
 cp "$work/modules.list" "$rootfs/opt/lit/modules.list"
-say "modules: $(wc -l < "$work/modules.list") entries"
+say "first idiot modules: $(wc -l < "$work/modules.list") entries"
 
 # QEMU is the device/memory/ABI shell.  The nanny can run the guest on
 # KVM/TCG or freeze it for the LIT feed; SeaBIOS only, no EDK2/IPXE.
 if [ "${LIT_QEMU:-1}" = 1 ] && [ -x /usr/bin/qemu-system-x86_64 ]; then
-    say "installing qemu-system-x86_64"
+    say "second idiot: installing qemu-system-x86_64 (the guest's machine)"
     mkdir -p "$rootfs/usr/bin" "$rootfs/usr/share"
     install -m 0755 /usr/bin/qemu-system-x86_64 \
         "$rootfs/usr/bin/qemu-system-x86_64"
     copy_runtime_deps /usr/bin/qemu-system-x86_64
-    for d in /usr/share/qemu /usr/share/seabios /usr/lib64/qemu; do
+    for d in /usr/share/qemu /usr/share/seabios /usr/lib64/qemu \
+             /usr/lib/x86_64-linux-gnu/qemu; do
         [ -d "$d" ] || continue
         rm -rf "$rootfs$d"
         mkdir -p "$(dirname "$rootfs$d")"
@@ -284,17 +341,18 @@ fi
 
 # --- the install initramfs --------------------------------------------
 bootout=${BOOT_OUT:-"$root/build/linuxlit-install-$kver.img"}
-say "packing $bootout"
+say "packing the install initramfs: $bootout"
 find "$rootfs/opt/lit" -name '__pycache__' -type d -prune \
     -exec rm -rf {} + 2>/dev/null || true
+find "$rootfs" -name '.DS_Store' -type f -delete 2>/dev/null || true
 mkdir -p "$(dirname "$bootout")"
 (
     cd "$rootfs"
     find . -print0 | cpio --null -o -H newc --owner=0:0 2>/dev/null |
         zstd -12 -T0 -q -f -o "$bootout"
 )
-say "install initramfs: $bootout ($(du -h "$bootout" | cut -f1))"
-say "next: build the system disk / ISO with the same kernel and rootfs:"
-say "  ./linuxLIT/mkiso.sh     # hybrid install + live ISO (dd to USB)"
+say "install initramfs (both idiots): $bootout ($(du -h "$bootout" | cut -f1))"
+say "next: assemble the two idiots into the ISO or the system disk:"
+say "  ./linuxLIT/mkiso.sh     # hybrid install + live ISO (burn to USB)"
 say "  ./linuxLIT/mkdisk.sh    # raw system disk image (P1/P2/P3)"
-say "or the mimetic stub: ./stub.sh --flash /dev/sdX"
+say "the stub is the two-idiots assembler: ./stub.sh --flash /dev/sdX"

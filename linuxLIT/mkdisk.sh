@@ -1,14 +1,23 @@
 #!/bin/bash
-# Build a raw Linux LIT system disk image (P1 ESP / P2 LITROOT / P3
-# LITGUEST) by running the installer in QEMU with the upstream kernel and
-# the install initramfs.  No ISO, no distribution, no host GRUB.
+# Linux LIT: the two-idiots assembler, part two: the system disk.
+#
+# mkdisk.sh takes the two idiots built by build.sh and installs them into
+# a raw Linux LIT system disk image (P1 ESP / P2 LITROOT / P3 LITGUEST)
+# by running the installer in QEMU with the first idiot (the upstream
+# Linux kernel) and the second idiot's install initramfs.  No ISO, no
+# distribution, no host GRUB.
 #
 #   ./linuxLIT/mkdisk.sh                 # 32G raw image in build/
 #   SYSTEM_SIZE=64G OUT_DIR=img ./linuxLIT/mkdisk.sh
 #
 # The installer sees the image as /dev/vda, writes the three territories,
 # leaves P3 raw, and reboots; -no-reboot ends QEMU.  The image is the
-# system disk: dd it to a USB, boot it, and use the guest install entry.
+# system disk: dd it to a USB, boot it on any x86 machine, and use the
+# guest install entry.
+#
+# Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
+# KERNEL_SRC) plus the LIT userland is enough; the operation level is
+# Apple (KISS, one dumb interface), not the hardware.
 set -euo pipefail
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -43,9 +52,9 @@ img=${IMG_OUT:-"$outdir/linuxlit-system-$kver.img"}
 [ -f "$kernel" ] || die "missing upstream kernel: $kernel"
 [ -f "$initrd" ] || die "missing install initramfs: $initrd"
 
-say "kernel: $kernel"
-say "initramfs: $initrd"
-say "system disk: $img ($system_size)"
+say "first idiot: $kernel"
+say "second idiot: $initrd"
+say "two-idiots system disk: $img ($system_size)"
 rm -f "$img"
 qemu-img create -f raw "$img" "$system_size" >/dev/null
 
@@ -62,7 +71,7 @@ else
     cmd+=(-accel tcg -cpu max)
 fi
 
-say "installing into $img"
+say "installing the two idiots into $img"
 python3 - "${cmd[@]}" <<'PY'
 import os
 import pty
@@ -103,7 +112,7 @@ PY
 [ -s "$img" ] || die "installer did not produce $img"
 say "verifying $img"
 sha256sum "$img" >"$img.sha256"
-say "system disk: $img ($(du -h "$img" | cut -f1) on disk, $system_size sparse)"
+say "two-idiots system disk: $img ($(du -h "$img" | cut -f1) on disk, $system_size sparse)"
 say "sha256: $(cut -d' ' -f1 "$img.sha256")"
-say "dd: sudo dd if=$img of=/dev/sdX bs=4M status=progress conv=fsync"
-say "then boot the USB; the guest install entry writes Arch/whatever into P3"
+say "burn to USB: sudo dd if=$img of=/dev/sdX bs=4M status=progress conv=fsync"
+say "then boot the USB on any x86 machine; the guest install entry writes Arch/whatever into P3"

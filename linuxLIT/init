@@ -1,6 +1,25 @@
 #!/opt/miniconda3/bin/python
 """Linux LIT init: boot nanny, disk installer, and the system itself.
 
+Two idiots run this machine.  The first idiot is the classic CPU: it
+executes the low-level bytecode (64-bit instructions, 32-bit immediate
+fields) and drives the Linux kernel, the first operator layer.  The
+second idiot is LIT: ``/init`` + ``/lit`` are the only userland above
+the kernel, and LIT executes Python's high-level bytecode -- a whole
+callable/code/bytes object, an ELF, a live PID, even QEMU's 16-bit code
+units -- in <=65 strict-less steps, on 64-bit symbols, across parallel
+clusters.  ``lit flat`` is the 6-item graph sequence F^2..F^64, the 64x
+apply.  LIT runs the high-level bytecode; the CPU runs LIT's low-level
+bytecode through the kernel.  QEMU is the guest's machine.  The
+operation level is Apple (KISS, one dumb interface), not Apple hardware:
+any x86 Linux kernel, upstream or ``KERNEL_SRC``, plus this userland is
+enough.
+
+This file is the second idiot's boot face: PID 1, the disk installer,
+the early switch-root, and the system nanny.  install.py writes both
+idiots to the system disk (P1/P2/P3); that disk or the USB it was burned
+to then spreads them to any x86 machine that boots it.
+
 The installed disk has three territories:
 
   p1  1 GiB vfat  LITEFI     ESP / GRUB
@@ -15,15 +34,18 @@ is present (TCG -cpu max otherwise); the LIT feed mode pauses QEMU with -S
 and ticks the guest RAM mapping in place (lit.feed.compact=1 keeps the old
 RAM+BIOS/ROM+operator compact window).
 
-The kernel is upstream Linux built by build.sh (latest stable or Linus's
-master), not a distro kernel.  The rootfs is the minimal LIT userland:
+The kernel is the first idiot's end: upstream Linux built by build.sh
+(latest stable or Linus's master, or ``KERNEL_SRC``), not a distro
+kernel.  The rootfs is the minimal LIT userland -- the second idiot:
 Miniconda CPython, QEMU, the lit extension; no busybox, no distribution,
 no init system.
 
-Stages: install (``lit.install=DEV|auto``), early (``root=...``), system.
-Boot input is not read by PID 1: SIGINT/SIGQUIT/SIGTSTP/SIGHUP/SIGTERM are
-ignored, QEMU runs in its own session, and sysrq=0.  A key at boot cannot
-leave the nanny.
+Stages: install (``lit.install=DEV|auto``) writes both idiots to one
+disk, early (``root=...``) is the first idiot's kernel handing the
+machine to P2's /init, and system lets the second idiot run QEMU and the
+feed.  Boot input is not read by PID 1: SIGINT/SIGQUIT/SIGTSTP/SIGHUP/
+SIGTERM are ignored, QEMU runs in its own session, and sysrq=0.  A key
+at boot cannot leave the nanny.
 """
 import ctypes
 import os
@@ -375,7 +397,9 @@ def rootdev(spec):
 def switch_root(spec):
     """Early stage: mount the installed root and become its /init.
 
-    Moves the pseudo filesystems into the new root, pivots to it (so the
+    This is the hand-off: the first idiot (CPU + upstream Linux kernel)
+    has booted the disk, and P2's /init becomes the second idiot.  Moves
+    the pseudo filesystems into the new root, pivots to it (so the
     initramfs is detached, not kept resident), and execs /init with
     LIT_ROOTED=1.  If pivot_root is not available, fall back to chroot;
     the fallback keeps the initramfs resident.
@@ -504,6 +528,12 @@ def start_htop():
 
 
 def feed(expose):
+    """One second-idiot pass: walk QEMU's guest RAM in place.
+
+    QEMU is the guest's machine, so its RAM mapping is the state; the
+    default path ticks that mapping itself, and lit.feed.compact=1 keeps
+    the old compact window for comparison.
+    """
     global _OPERATOR_SHOWN, PANEL_QUIET
     t0 = time.monotonic()
     # First principles: the guest RAM is the state; walk it in place.
@@ -527,6 +557,11 @@ def feed(expose):
 
 
 def nanny(guest, litroot, expose, mode, image):
+    """Run QEMU as the guest's machine and restart it if it exits.
+
+    In feed mode QEMU is paused with -S and the second idiot ticks the
+    guest RAM mapping itself; htop/top is the only screen.
+    """
     global PANEL_QUIET
     while True:
         try:
@@ -596,7 +631,13 @@ def nanny(guest, litroot, expose, mode, image):
 
 
 def install_mode():
-    """lit.install=DEV|auto: the install initramfs writes LIT to one disk."""
+    """lit.install=DEV|auto: the install initramfs writes LIT to one disk.
+
+    This is the assembler on the target: the first idiot (CPU + upstream
+    kernel) writes both idiots -- GRUB and the kernel on P1/P2, the
+    /init + /lit userland on P2 -- and leaves P3 raw as QEMU's guest
+    disk.  The disk that leaves here spreads them to any x86 machine.
+    """
     lock_console()
     load_modules()          # nvme/usb/ahci: the target disk must appear
     mount_efivars()
@@ -674,7 +715,8 @@ def main():
             switch_root(root)
             return
 
-    # System stage: this / is the installed LIT root (or, for a naked
+    # System stage: the first idiot's kernel is running and this / is the
+    # installed LIT root -- the second idiot's userland (or, for a naked
     # development boot, the initramfs; then no guest disk is attached).
     lock_console()
     load_modules()

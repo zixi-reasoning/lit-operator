@@ -1,5 +1,18 @@
 /*
- * lit/_lit.c — LIT Machine as a CPython extension.
+ * lit/_lit.c — LIT Machine as a CPython extension: the second idiot.
+ *
+ * Two idiots run every program.  The first idiot is the classic modern
+ * CPU (64-bit instructions, 32-bit immediate fields); it drives the
+ * Linux kernel, the first operator layer, to execute LIT's low-level
+ * bytecode.  The second idiot is LIT, this .so: it eats Python's
+ * high-level bytecode -- a whole callable/code/bytes object, an ELF, a
+ * live PID, QEMU's 16-bit code units -- over 64-bit symbols, and halts
+ * within the strict-less lattice bound (<=65 steps; <=17 for a 16-bit
+ * code-unit variable).  The same F runs on independent clusters in
+ * parallel.  lit flat is the six-item graph sequence F^2..F^64, the 64x
+ * apply.  The only userland above the kernel is /init + /lit (the
+ * second idiot); QEMU is the guest's machine.  Not Apple-exclusive: any
+ * x86 Linux kernel plus this userland.
  *
  * One tick is three steps, in this order:
  *

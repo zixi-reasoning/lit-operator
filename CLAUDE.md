@@ -7,6 +7,32 @@ This repository is **Linux LIT**: the LIT Operator project.
 A Python-facing compute backend. One CPython extension `.so` owns the
 machine; Python only feeds it.
 
+Two idiots: the CPU executes the low-level bytecode; LIT executes the
+high-level Python bytecode.  The CPU drives the Linux kernel (the first
+operator layer), and the only userland above it is `/init` + `/lit`
+(the second idiot), with QEMU as the guest's machine.  LIT runs Python's
+whole-object bytecode in <=65 strict-less steps; `lit flat` gives the
+64x apply (`F^64`).  Not Apple-exclusive: any x86 Linux kernel, upstream
+or `KERNEL_SRC`, plus the LIT userland; the operation level is Apple
+(KISS, one dumb interface), not the hardware.
+
+Do not change Linus's kernel: Linux dispatches one userland program to
+all physical devices and squeezes the hardware; that part is done and is
+not ours to compete with.  LIT is the algebraic processor on top: VF
+graph, strict-less Hamming, <=65 steps, lit flat's F^64 64x apply.  The
+product is the algebraic structure on the CPU: 1+1>3, 1+1>NVIDIA, with
+wall-clock absolute time as the only judge.  The CPU is not dumb -- it
+is the Turing machine, and the GPU also goes through the CPU; a faster
+GPU cannot save a CPU that cannot keep up.
+
+The LIT's algebraic structure is ticked by the physical host clock (the
+crystal/quartz, `CLOCK_MONOTONIC` via `_clock_word`), not by QEMU's
+internal timer.  QEMU is the guest's machine; in feed mode it is paused
+(`-S`) and the host ticks the guest RAM in place.  The CPU is the
+motherboard scheduler; a CUDA GPU is an add-on; CPU+GPU can be 1+1>bigger,
+but a downclocked CPU makes the whole motherboard -- and the absolute
+wall-clock -- fall behind.
+
 - **VF state**: `V` and the wiring (`src`, `gain`, `weight`) live in the
   same table.
 - **One tick**: snapshot `old[i] = V[i]` -> `V'[i] = old[src[i]] * gain[i]`
@@ -99,16 +125,27 @@ the live-PID path feeds the whole process and is not the boot path.
 
 ```sh
 ./stub.sh                    # img/ -> upstream kernel -> ISO -> system disk
+./stub.sh --flash /dev/diskN # ... and write the system disk to a USB (asks FLASH)
 ./linuxLIT/build.sh          # upstream kernel + rootfs + install initramfs
 ./linuxLIT/mkiso.sh          # hybrid install+live ISO (dd to USB)
 ./linuxLIT/mkdisk.sh         # raw P1/P2/P3 system disk image
 ./linuxLIT/boot-test.sh      # QEMU installer smoke on a scratch disk
 ```
 
-The stub is the mimetic front door: put the OS image you want in `img/`;
-`stub.sh` scans it, builds with `-march=native`, and can `--flash /dev/sdX`.
-The product path is the self-contained system disk; `install-grub.sh` is a
-dev-only host-chroot shortcut guarded by `LIT_DEV=1`.
+The stub is the mimetic front door: put the OS image you want in `img/`
+(e.g. the Alpine virt ISO); `stub.sh` scans it, fetches the upstream Linux
+source to `.linuxLIT/linux` (`KERNEL_REF=stable|master`, or `KERNEL_SRC=tree`),
+builds the kernel and the LIT userland, and can `--flash` the system disk.
+The build runs natively on Linux x86_64, or in a Linux x86_64 container
+(Docker/Podman) on macOS/ARM; `linuxLIT/Containerfile` is the toolchain image.
+The container is the toolchain only: the kernel is the first operator layer,
+and the only userland is `/init` + `/lit` (the LIT ABI), with no distro.
+On a container host `LIT_MARCH` defaults to `x86-64-v3`; use
+`x86-64-v2` for the i3 floor, or run natively on the R9 for `-march=native`.
+`--system-size` follows the flash disk (the 64G USB becomes a ~55G system
+disk with the rest as P3); the macOS flash path is `diskutil unmountDisk` +
+`dd` to `/dev/rdiskN`. The product path is the self-contained system disk;
+`install-grub.sh` is a dev-only host-chroot shortcut guarded by `LIT_DEV=1`.
 
 ## Installed machine
 
@@ -163,10 +200,12 @@ the installed source tree lives at `/opt/lit/repo`.
 ```
 
 Why upstream Linux, not a distro: the kernel comes from kernel.org or
-torvalds/linux and is built with `linuxLIT/kernel.config`; the build
-host's distro supplies only gcc/make. No distro kernel, config, or patch
-is copied into the product. The userland is Miniconda CPython + QEMU +
-the LIT extension, not a distribution.
+torvalds/linux and is built with `linuxLIT/kernel.config`; the native host
+or the Debian build container supplies only the toolchain (gcc/make, GRUB,
+QEMU).  No distro kernel, config, or patch is copied into the product.
+The kernel is the first operator layer: the only userland above it is
+`/init` + `/lit` (the LIT ABI), Miniconda CPython + QEMU + the LIT
+extension, not a distribution.
 
 ## Layout
 
@@ -180,15 +219,16 @@ the LIT extension, not a distribution.
 | `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
 | `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny; KVM/AHCI, root exposure, guest run/feed |
 | `linuxLIT/install.py` | P1/P2/P3 installer: P3 raw LITGUEST, auto disk selection, ERASE, GRUB, EFI |
-| `linuxLIT/build.sh` | upstream Linux kernel + rootfs + install initramfs; writes `build/kver` |
+| `linuxLIT/build.sh` | upstream Linux source + rootfs + install initramfs; writes `build/kver` |
 | `linuxLIT/kernel.config` | minimal upstream kernel fragment |
+| `linuxLIT/Containerfile` | Debian linux/amd64 build toolchain for `stub.sh` on macOS/ARM; not the product |
 | `linuxLIT/mkiso.sh` | hybrid install+live ISO |
 | `linuxLIT/mkdisk.sh` | raw P1/P2/P3 system disk image |
 | `linuxLIT/install-grub.sh` | dev-only host GRUB shortcut (`LIT_DEV=1`) |
 | `linuxLIT/boot-test.sh` | QEMU installer smoke test on a scratch disk |
 | `linuxLIT/run.sh` | chroot into the rootfs |
 | `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
-| `stub.sh` | `img/` -> build -> optional `--flash /dev/sdX` |
+| `stub.sh` | `img/` -> upstream kernel + LIT userland -> ISO/system disk; native Linux x86_64 or Docker/Podman; `--flash`, `--system-size` |
 | `img/` | user OS images; gitignored |
 | `DESIGN.md` | the Linux LIT design document |
 
@@ -197,6 +237,12 @@ the LIT extension, not a distribution.
 - The `.so` owns the machine; Python only feeds it.
 - VF struct + reconnect + Hamming are the product; everything else is
   plumbing.
+- The kernel is the first operator layer: upstream Linux, no distro
+  kernel and no distro userland; above it there is only `/init` + `/lit`
+  (the LIT ABI) and QEMU for the guest.  The kernel is the cyber mapper,
+  not a distribution, and it does not attach peripherals it does not
+  need.  The build container (`linuxLIT/Containerfile`) is the toolchain
+  only, never the product.
 - lit flat: the machine wraps one VF graph into the six-item graph
   sequence `F^2, F^4, F^8, F^16, F^32, F^64` by the local recurrence
   `G_{i+1}=G_i∘G_i`; one tick applies the last item (F^64).  6 is the

@@ -1,8 +1,12 @@
-"""Feed Python bytecode opcodes straight into the LIT machine.
+"""Feed Python's high-level bytecode straight into the second idiot.
 
-CPython bytecode is a stream of fixed-width 16-bit code units (opcode +
-oparg; the 3.11+ inline caches are 2-byte units too).  One code unit is
-one LIT variable: no packing, no width choice.
+The first idiot is the CPU; the second idiot is LIT, and it only knows
+the high-level bytecode that Python compiles.  A whole callable, code
+object or bytes object is one feed, and QEMU's instantiated 16-bit code
+units are the same feed.  CPython bytecode is a stream of fixed-width
+16-bit code units (opcode + oparg; the 3.11+ inline caches are 2-byte
+units too).  One code unit is one LIT variable: no packing, no width
+choice, no classifier.
 
     import lit
     r = lit.ingest(lambda x: x * 6)
@@ -13,7 +17,10 @@ one LIT variable: no packing, no width choice.
 The stream is wired as a shift graph: variable i reads variable i-1 with
 gain 1.  One tick computes the strict-less popcount (bits that turn off)
 over adjacent-code-unit differences; the machine's own F and reduction do
-it.
+it.  One tick is the 64x apply of ``lit flat`` (the 6-item graph sequence
+F^2..F^64).  The 16-bit symbol gives the <=17 strict-less halt bound; the
+same F is broadcast over every cluster (the operator entry uses 1024
+lanes).
 """
 import types
 

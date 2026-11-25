@@ -1,0 +1,20 @@
+# Linux LIT build container: the toolchain only.
+#
+# The product is upstream Linux + Miniconda CPython + QEMU + the lit
+# extension; nothing from this Debian image is copied into the product
+# except the build tools and the GRUB/QEMU support files the installer
+# needs.  Used by stub.sh on macOS/ARM (Docker/Podman, linux/amd64).
+FROM debian:stable-slim
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        bash build-essential make gcc g++ git curl ca-certificates \
+        cpio zstd rsync parted e2fsprogs dosfstools kmod bc flex bison \
+        libelf-dev libssl-dev python3 xz-utils findutils coreutils \
+        util-linux ncurses-base openssl tar gzip perl \
+        grub-common grub2-common grub-pc-bin grub-efi-amd64-bin \
+        efibootmgr htop qemu-system-x86 qemu-utils seabios \
+        xorriso mtools \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /work

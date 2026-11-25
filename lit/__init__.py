@@ -1,4 +1,24 @@
-"""LIT Machine: a Python-facing compute backend.
+"""LIT Machine: the second idiot, a Python-facing compute backend.
+
+Two idiots run every program.  The first idiot is the classic modern CPU:
+64-bit instructions, 32-bit immediate fields, every operating system on
+top of it.  It drives the Linux kernel (the first operator layer) to
+execute LIT's low-level bytecode.  The second idiot is LIT, this package
+and the C extension behind it: it eats the high-level bytecode that
+Python compiles -- a whole callable, code object or bytes object, an
+ELF, a live PID, even QEMU's 16-bit code units -- and runs it within the
+strict-less lattice bound (at most 65 steps; 17 for a 16-bit code-unit
+variable) over 64-bit symbols, broadcasting the same F over parallel
+clusters.  The only userland above the kernel is /init + /lit (the
+second idiot), with QEMU as the guest's machine.
+
+``lit flat`` is the 6-item graph sequence F^2, F^4, F^8, F^16, F^32,
+F^64: the 64x apply that collapses a high-level program into one apply.
+None of this is Apple-exclusive; any x86 Linux kernel (upstream
+stable/master, or KERNEL_SRC) plus the LIT userland will do.  The stub
+is the two-idiots assembler: pull upstream Linux, assemble the two
+idiots, build the ISO and the P1/P2/P3 system disk, and burn it to a
+USB; the two idiots then spread to any x86 machine that boots it.
 
 One tick is
 
