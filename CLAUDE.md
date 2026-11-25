@@ -292,8 +292,14 @@ extension, not a distribution.
   bound for the ring.
 - QEMU is the guest's machine: KVM `-cpu host`/all logical CPUs when
   `/dev/kvm` exists, TCG `-cpu max` otherwise. The feed mode (`-S`) is
-  the LIT-only path; the default `Run LIT` runs the guest. No second
-  compute engine, no guest instruction decoder.
+  the LIT-only path; the default `Run LIT` runs the guest. The host
+  gives the display to the guest: the installed kernel line is
+  `console=ttyS0` + `video=efifb:off`, so the host never holds the GPU's
+  display engine; a passed display function gets `x-vga=on` and QEMU
+  runs `-display none` (the real GPU is the screen, driven by the
+  guest's own driver). Without a passed display, `curses` + a std VGA
+  shows the guest's text screen. No second compute engine, no guest
+  instruction decoder.
 - Physical devices: guest run passes the real machine. `/init` scans
   every PCI endpoint, keeps the disk controller's IOMMU group on the
   host and binds the rest to `vfio-pci`; QEMU attaches them as-is

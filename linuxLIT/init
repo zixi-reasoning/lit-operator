@@ -68,6 +68,7 @@ from lit.program import feed_guest, LATTICE_HALT_TICKS  # noqa: E402
 
 QEMU = "/usr/bin/qemu-system-x86_64"
 GUEST_RAM = "/dev/shm/lit-guest"
+GUEST_SERIAL = "/dev/shm/lit-guest-serial.log"
 GUEST_SIZE = 0          # set from lit.guest / physical memory in main()
 
 
@@ -145,15 +146,27 @@ def qemu_base_args(mode):
         "-accel", "kvm" if kvm else "tcg",
         "-smp", str(SMP),
         "-m", str(GUEST_SIZE >> 20),
-        "-display", "none",
         "-nodefaults",
         "-nic", "none",
         "-no-reboot",
     ]
+    gpu_passed = any((pci_class(bdf) >> 16) == 0x03 for bdf in VFIO_BDFS)
+    display = karg("lit.display") or ("none" if gpu_passed else "curses")
     if mode == "feed":
-        args.append("-S")
+        args += ["-display", "none", "-S"]
+    elif gpu_passed:
+        # The real GPU is the display; QEMU must not also emulate one.
+        args += ["-display", "none", "-serial", "file:" + GUEST_SERIAL]
+    elif display == "serial":
+        args += ["-display", "none", "-serial", "stdio"]
+    elif display == "none":
+        args += ["-display", "none", "-serial", "none"]
     else:
-        args += ["-serial", "stdio"]
+        # curses: the monitor is the guest's own text screen, and the
+        # keyboard goes to the guest; -nodefaults removed the VGA device,
+        # so put a std one back.
+        args += ["-display", "curses", "-device", "VGA",
+                 "-serial", "file:" + GUEST_SERIAL]
     return args
 
 
@@ -452,7 +465,10 @@ def vfio_nodes():
 def vfio_qemu_args():
     args = []
     for bdf in VFIO_BDFS:
-        args += ["-device", "vfio-pci,host=" + bdf]
+        # A display function is the guest's VGA: expose its VGA address
+        # spaces, and QEMU runs with no emulated VGA at all.
+        extra = ",x-vga=on" if (pci_class(bdf) >> 16) == 0x03 else ""
+        args += ["-device", "vfio-pci,host=" + bdf + extra]
     return args
 
 
