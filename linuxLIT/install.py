@@ -656,7 +656,8 @@ def write_grub_cfg(fs_uuid, part_uuid):
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
     common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
-              "init=/init amd_iommu=on intel_iommu=on iommu=pt"
+              "init=/init amd_iommu=on intel_iommu=on iommu=pt "
+              "fbcon=font:VGA8x8"
               % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"
@@ -685,7 +686,7 @@ def write_grub_cfg(fs_uuid, part_uuid):
             "    initrd /boot/linuxlit-%s.img\n"
             "}\n" % (fs_uuid, KVER, common, GUEST_IMAGE, KVER))
     text = ("set default=0\nset timeout=3\nset timeout_style=menu\n"
-            "set gfxmode=1920x1080x32,auto\n"
+            "set gfxmode=1920x1080x32,1600x900x32,1280x720x32,1024x768x32,auto\n"
             "set gfxpayload=keep\n"
             "insmod all_video\n\n"
             + "\n".join(entries))

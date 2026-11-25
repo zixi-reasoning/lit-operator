@@ -70,7 +70,7 @@ cat >"$stage/boot/grub/grub.cfg" <<EOF
 set default=$default
 set timeout=10
 set timeout_style=menu
-set gfxmode=1920x1080x32,auto
+set gfxmode=1920x1080x32,1600x900x32,1280x720x32,1024x768x32,auto
 set gfxpayload=keep
 insmod all_video
 insmod serial
@@ -87,12 +87,12 @@ fi
 
 menuentry 'Install Lit (screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0
+          lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Install Lit (serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0
+          lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, screen)' --class linux {
