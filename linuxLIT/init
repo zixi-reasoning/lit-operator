@@ -340,6 +340,16 @@ def vfio_bind_all(mode, guest):
     for bdf, (cls, base, group) in devices.items():
         if base == PCI_CLASS_BRIDGE and group is not None:
             blocked.add(group)      # VFIO cannot pass a bridge
+    if karg("lit.devices.gpu") != "1":
+        # An iGPU has no usable FLR and QEMU stalls in its reset; keep
+        # the whole display group on the host (the VT console needs it
+        # too) unless the caller explicitly opts in.
+        for bdf, (cls, base, group) in devices.items():
+            if base == 0x03 and group is not None:
+                blocked.add(group)
+                print("lit: display group %d (%s) stays on the host "
+                      "(lit.devices.gpu=1 to pass it)" % (group, bdf),
+                      flush=True)
     passed = []
     for bdf, (cls, base, group) in sorted(devices.items()):
         if group is None or group in blocked:

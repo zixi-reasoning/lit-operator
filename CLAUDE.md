@@ -298,7 +298,9 @@ extension, not a distribution.
   every PCI endpoint, keeps the disk controller's IOMMU group on the
   host and binds the rest to `vfio-pci`; QEMU attaches them as-is
   (`-device vfio-pci,host=...`), so the guest sees the real APU/GPU/NIC/
-  USB, never models. The disk is the one seam: LITGUEST is the only
+  USB, never models. Display-class groups stay on the host by default:
+  an iGPU has no usable FLR and QEMU stalls in its reset;
+  `lit.devices.gpu=1` opts in. The disk is the one seam: LITGUEST is the only
   whole disk QEMU sees; P1/P2 are never attached. The installed kernel
   line carries `amd_iommu=on intel_iommu=on iommu=pt`. Feed mode keeps
   the devices on the host (the htop panel owns the console);
