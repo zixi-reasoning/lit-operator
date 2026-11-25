@@ -292,22 +292,23 @@ extension, not a distribution.
   bound for the ring.
 - QEMU is the guest's machine: KVM `-cpu host`/all logical CPUs when
   `/dev/kvm` exists, TCG `-cpu max` otherwise. The feed mode (`-S`) is
-  the LIT-only path; the default `Run LIT` runs the guest. The host
-  gives the display to the guest: the installed kernel line is
-  `console=ttyS0` + `video=efifb:off`, so the host never holds the GPU's
-  display engine; a passed display function gets `x-vga=on` and QEMU
-  runs `-display none` (the real GPU is the screen, driven by the
-  guest's own driver). Without a passed display, `curses` + a std VGA
-  shows the guest's text screen. No second compute engine, no guest
-  instruction decoder.
+  the LIT-only path; the default `Run LIT` runs the guest. In the safe
+  default the host keeps the display: `console=tty0` + efifb at 8x8
+  font, and QEMU renders the guest's text screen with
+  `-display curses -device VGA` (the keyboard goes to the guest). With
+  `lit.devices=all` the display group is passed instead: `x-vga=on`,
+  `-display none`, and the host goes serial (`console=ttyS0`,
+  `video=efifb:off`) so it never holds the GPU's display engine. No
+  second compute engine, no guest instruction decoder.
 - Physical devices: guest run passes the real machine. `/init` scans
   every PCI endpoint, keeps the disk controller's IOMMU group on the
   host and binds the rest to `vfio-pci`; QEMU attaches them as-is
   (`-device vfio-pci,host=...`), so the guest sees the real APU/GPU/NIC/
-  USB, never models. Guest run passes every whole group by default
-  (`lit.devices=all`, display included); `lit.devices=safe` keeps the
-  display group on the host (an iGPU has no usable FLR and QEMU can
-  stall in its reset); `lit.devices=host` disables passthrough. The disk
+  USB, never models. The default is `lit.devices=safe`: every whole
+  group that can be passed goes to the guest, but the display group
+  stays on the host (an iGPU has no usable FLR and QEMU can stall in its
+  reset). `lit.devices=all` opts into the display group too;
+  `lit.devices=host` disables passthrough. The disk
   is the one seam: LITGUEST is the only
   whole disk QEMU sees; P1/P2 are never attached. The installed kernel
   line carries `amd_iommu=on intel_iommu=on iommu=pt`. Feed mode keeps

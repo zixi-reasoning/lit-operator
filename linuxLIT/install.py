@@ -655,12 +655,12 @@ def write_grub_cfg(fs_uuid, part_uuid):
     LAST_STAGE = "grub.cfg"
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
-    # The host gives the display to the guest: no efifb, no tty0.  The
-    # nanny's console is the serial port; the monitor belongs to the
-    # passed GPU (x-vga) and is driven by the guest's own driver.
-    common = ("root=PARTUUID=%s ro console=ttyS0,115200n8 loglevel=7 "
-              "sysrq=0 init=/init amd_iommu=on intel_iommu=on iommu=pt "
-              "video=efifb:off"
+    # Safe default: the host keeps the display (tty0 + efifb), the
+    # guest gets an emulated VGA rendered by QEMU curses.  lit.devices=
+    # all is the opt-in full passthrough (x-vga, host goes serial).
+    common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
+              "init=/init amd_iommu=on intel_iommu=on iommu=pt "
+              "fbcon=font:VGA8x8"
               % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"
