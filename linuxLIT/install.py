@@ -667,7 +667,7 @@ def write_grub_cfg(fs_uuid, part_uuid):
         "    insmod part_gpt\n"
         "    insmod ext2\n"
         "    search --no-floppy --fs-uuid --set=root %s\n"
-        "    linux /boot/vmlinuz-%s %s lit.guest.run=1\n"
+        "    linux /boot/vmlinuz-%s %s lit.feed=1 lit.feed.panel=1\n"
         "    initrd /boot/linuxlit-%s.img\n"
         "}\n" % (fs_uuid, KVER, common, KVER),
         "menuentry 'Run LIT (feed, diagnostic)' --class linux {\n"

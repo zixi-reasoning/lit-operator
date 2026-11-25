@@ -136,37 +136,31 @@ def read_file(path, default=""):
 
 
 def qemu_base_args(mode):
-    kvm = os.path.exists("/dev/kvm")
+    # Frozen TCG: QEMU owns the CPU as a cyber knot, not KVM.  The guest
+    # image only moves under the feed (mode "feed", -S); installation is
+    # the one exception where the guest must actually execute.
     args = [
         "-machine", "q35,memory-backend=pc.ram",
         "-object",
         "memory-backend-file,id=pc.ram,size=%d,mem-path=%s,share=on"
         % (GUEST_SIZE, GUEST_RAM),
-        "-cpu", "host" if kvm else "max",
-        "-accel", "kvm" if kvm else "tcg",
+        "-cpu", "max",
+        "-accel", "tcg",
         "-smp", str(SMP),
         "-m", str(GUEST_SIZE >> 20),
+        "-display", "none",
         "-nodefaults",
         "-nic", "none",
         "-no-reboot",
     ]
-    gpu_passed = any((pci_class(bdf) >> 16) == 0x03 for bdf in VFIO_BDFS)
-    display = karg("lit.display") or ("none" if gpu_passed else "curses")
     if mode == "feed":
-        args += ["-display", "none", "-S"]
-    elif gpu_passed:
-        # The real GPU is the display; QEMU must not also emulate one.
-        args += ["-display", "none", "-serial", "file:" + GUEST_SERIAL]
-    elif display == "serial":
-        args += ["-display", "none", "-serial", "stdio"]
-    elif display == "none":
-        args += ["-display", "none", "-serial", "none"]
-    else:
-        # curses: the monitor is the guest's own text screen, and the
-        # keyboard goes to the guest; -nodefaults removed the VGA device,
-        # so put a std one back.
+        args.append("-S")
+    elif mode == "install":
+        # The guest installer needs a screen and a keyboard.
         args += ["-display", "curses", "-device", "VGA",
                  "-serial", "file:" + GUEST_SERIAL]
+    else:
+        args += ["-serial", "stdio"]
     return args
 
 
@@ -318,11 +312,17 @@ def bind_vfio(bdf):
 def vfio_bind_all(mode, guest):
     """Scan every PCI endpoint; hand the machine over except the disk."""
     global VFIO_BDFS, VFIO_GROUPS
-    if karg("lit.devices") in ("host", "none", "0"):
-        print("lit: device passthrough disabled (lit.devices)", flush=True)
+    if karg("lit.devices") not in ("all", "safe"):
+        # Fully emulated: no VFIO, no IOMMU groups, no reset.  The old
+        # frozen-knot mode.  lit.devices=all/safe opts back in.
+        print("lit: emulated devices (no VFIO)", flush=True)
         return
-    if mode not in ("guest", "install"):
-        print("lit: %s mode keeps physical devices on the host" % mode,
+    if mode != "guest":
+        # The guest installer must see a plain emulated PC, not the real
+        # controllers: passing an incompatible host controller (ASMedia
+        # et al.) kills the installer kernel before its UI.  Passthrough
+        # belongs to the installed guest, not to the installer.
+        print("lit: %s mode uses emulated devices (no VFIO)" % mode,
               flush=True)
         return
     if not os.path.exists("/sys/bus/pci/drivers/vfio-pci"):
