@@ -434,20 +434,24 @@ flash_device() {
         diskutil info "$flash" 2>/dev/null |
             sed -n 's/^ *\(Device \/ Media Name\|Disk Size\|Protocol\|Removable Media\):/  \1:/p' || true
         printf 'Type FLASH to write %s to %s: ' "$artifact" "$flash"
-        read -r answer
-        [ "$answer" = FLASH ] || die "aborted"
+        read -r answer || die "no FLASH on stdin; run this in a terminal"
+        answer=$(printf '%s' "$answer" | tr '[:lower:]' '[:upper:]')
+        [ "$answer" = FLASH ] || die "aborted (got '$answer')"
         diskutil unmountDisk "$flash" >/dev/null
         raw=/dev/r${flash#/dev/}
         sudo dd if="$artifact" of="$raw" bs=4m
         sync
+        say "flashed; the medium now reports:"
+        diskutil list "$flash" 2>/dev/null | sed -n '1,9p' || true
         diskutil eject "$flash" >/dev/null 2>&1 || true
     else
         [ -b "$flash" ] || die "$flash is not a block device"
         say "flash target:"
         lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,SERIAL "$flash" 2>/dev/null || true
         printf 'Type FLASH to write %s to %s: ' "$artifact" "$flash"
-        read -r answer
-        [ "$answer" = FLASH ] || die "aborted"
+        read -r answer || die "no FLASH on stdin; run this in a terminal"
+        answer=$(printf '%s' "$answer" | tr '[:lower:]' '[:upper:]')
+        [ "$answer" = FLASH ] || die "aborted (got '$answer')"
         for p in "$flash"*; do
             [ "$p" = "$flash" ] && continue
             if mountpoint -q "$p"; then sudo umount "$p"; fi
