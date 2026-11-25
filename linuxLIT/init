@@ -350,19 +350,50 @@ def vfio_bind_all(mode, guest):
                 print("lit: display group %d (%s) stays on the host "
                       "(lit.devices.gpu=1 to pass it)" % (group, bdf),
                       flush=True)
-    passed = []
-    for bdf, (cls, base, group) in sorted(devices.items()):
-        if group is None or group in blocked:
+    groups = {}
+    for bdf, (cls, base, group) in devices.items():
+        if group is not None:
+            groups.setdefault(group, []).append(bdf)
+    # A group is owned by QEMU only when every member is passed; one
+    # bridge / memory controller / IOMMU member makes the whole group
+    # unusable ("depends on group N, which is not owned").
+    for group, members in groups.items():
+        if group in blocked:
             continue
-        if base in (PCI_CLASS_BRIDGE, PCI_CLASS_MEMORY):
-            continue
-        if (cls >> 8) == PCI_CLASS_IOMMU:
-            continue
-        passed.append(bdf)
+        for bdf in members:
+            cls, base, _ = devices[bdf]
+            if base in (PCI_CLASS_BRIDGE, PCI_CLASS_MEMORY) or \
+                    (cls >> 8) == PCI_CLASS_IOMMU:
+                blocked.add(group)
+                print("lit: group %d contains %s (class 0x%06x); "
+                      "kept on the host" % (group, bdf, cls), flush=True)
+                break
+    passed = [bdf for bdf, (cls, base, group) in sorted(devices.items())
+              if group is not None and group not in blocked]
     for bdf in passed:
-        if bind_vfio(bdf):
-            VFIO_BDFS.append(bdf)
-            VFIO_GROUPS.add(devices[bdf][2])
+        bind_vfio(bdf)
+    for group, members in groups.items():
+        if group in blocked:
+            continue
+        if all(vfio_bound(bdf) for bdf in members):
+            VFIO_GROUPS.add(group)
+        else:
+            for bdf in members:
+                if vfio_bound(bdf):
+                    try:
+                        write_file("/sys/bus/pci/drivers/vfio-pci/unbind",
+                                   bdf)
+                    except OSError:
+                        pass
+                try:
+                    write_file("/sys/bus/pci/devices/%s/driver_override"
+                               % bdf, "")
+                except OSError:
+                    pass
+            print("lit: group %d is incomplete; left on the host" % group,
+                  flush=True)
+    VFIO_BDFS[:] = [bdf for bdf in passed
+                    if devices[bdf][2] in VFIO_GROUPS]
     print("lit: passthrough %d PCI devices in %d IOMMU groups; disk seam: %s"
           % (len(VFIO_BDFS), len(VFIO_GROUPS), " ".join(sorted(disk))),
           flush=True)
