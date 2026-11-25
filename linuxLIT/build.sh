@@ -268,20 +268,28 @@ PY
 fi
 [ -d "$kernel_src" ] || { say "missing kernel source: $kernel_src"; exit 1; }
 say "first idiot source: $kernel_src"
-say "first idiot: configuring a minimal LIT kernel (no distro config)"
-make -C "$kernel_src" ARCH=x86_64 defconfig
+kernel_base=${KERNEL_BASE:-tinyconfig}
+say "first idiot: configuring a minimal LIT kernel (base=$kernel_base, no distro config)"
+make -C "$kernel_src" ARCH=x86_64 "$kernel_base"
 "$kernel_src/scripts/kconfig/merge_config.sh" -O "$kernel_src" -m \
     "$kernel_src/.config" "$here/kernel.config"
 make -C "$kernel_src" ARCH=x86_64 olddefconfig
-say "first idiot: building bzImage + modules"
-make -C "$kernel_src" ARCH=x86_64 -j"$(nproc)" bzImage modules
+if grep -q '^CONFIG_MODULES=y' "$kernel_src/.config"; then
+    say "first idiot: building bzImage + modules"
+    make -C "$kernel_src" ARCH=x86_64 -j"$(nproc)" bzImage modules
+else
+    say "first idiot: building bzImage only (everything needed is built in)"
+    make -C "$kernel_src" ARCH=x86_64 -j"$(nproc)" bzImage
+fi
 kver=$(make -C "$kernel_src" ARCH=x86_64 -s kernelrelease)
 say "first idiot kernel: $kver"
 mkdir -p "$root/build"
 printf '%s\n' "$kver" > "$root/build/kver"
-make -C "$kernel_src" ARCH=x86_64 INSTALL_MOD_PATH="$rootfs" \
-    INSTALL_MOD_STRIP=1 modules_install
-depmod -b "$rootfs" "$kver"
+if grep -q '^CONFIG_MODULES=y' "$kernel_src/.config"; then
+    make -C "$kernel_src" ARCH=x86_64 INSTALL_MOD_PATH="$rootfs" \
+        INSTALL_MOD_STRIP=1 modules_install
+    depmod -b "$rootfs" "$kver"
+fi
 install -D -m 0644 "$kernel_src/arch/x86/boot/bzImage" \
     "$rootfs/opt/lit/vmlinuz-$kver"
 
