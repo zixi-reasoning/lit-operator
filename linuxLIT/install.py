@@ -58,6 +58,7 @@ TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 os.environ["PATH"] = TOOL_PATH
 
 RB_AUTOBOOT = 0x01234567
+RB_POWER_OFF = 0x4321FEDC
 LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
 _MOUNT = LIBC.mount
 _MOUNT.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -411,6 +412,9 @@ def confirm(info):
             "throwaway test) before erasing this disk.")
     say("EVERY partition and all data on this disk will be erased; "
         "p3 LITGUEST is left as one raw whole disk for QEMU.")
+    if karg("lit.install.erase") == "1":
+        say("lit.install.erase=1: ERASE is implicit; installing")
+        return True
     try:
         answer = input("Type ERASE to install Lit on this disk: ")
     except EOFError:
@@ -614,6 +618,15 @@ def add_efi_entry(dev):
 
 
 def prompt_remove_usb(info):
+    if karg("lit.install.erase") == "1":
+        # No keyboard, no loop: power off and let the human unplug the
+        # medium.  Booting the installer again would erase the same disk.
+        say("installed; powering off -- REMOVE THE INSTALL MEDIUM, then "
+            "power on and boot Lit")
+        os.sync()
+        LIBC.reboot(ctypes.c_int(RB_POWER_OFF))
+        while True:
+            time.sleep(3600)
     if karg("lit.test") == "1":
         say("lit.test=1: skipping the removal gate")
         return True

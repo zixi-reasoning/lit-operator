@@ -83,12 +83,12 @@ if serial --unit=0 --speed=115200; then
 fi
 
 menuentry 'Install Lit (screen)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto \
+    linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
           lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Install Lit (serial)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto \
+    linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
           lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }

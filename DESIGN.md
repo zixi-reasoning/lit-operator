@@ -263,7 +263,7 @@ U 盘就是一次性登陆艇：ISO 只带内核和 LIT 怪兽（rootfs ≈1.3G�
 
 P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AHCI/SATA 盘交给 QEMU。guest 安装器只看到 P3，可以自己分区、格式化、装系统；它看不到 P1/P2，也看不到系统盘全貌。只有根暴露文件存在时，P2 才以只读 SATA 整盘附加给 QEMU，并把 lit-operator 窗口追加到冻结 feed；默认不暴露。
 
-安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。安装 GRUB 后有 `Run LIT`（默认 0）和（存在 guest 镜像时）`Install guest OS in QEMU`；ISO 另有 install/live 双入口。安装前需要键入 `ERASE` 确认，写入只发生一次。磁盘上没有 qcow2，也没有 `/var/lit/LITFS9.img`：guest 盘就是 P3 分区本身。
+安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。安装 GRUB 后有 `Run LIT`（默认 0）和（存在 guest 镜像时）`Install guest OS in QEMU`；ISO 另有 install/live 双入口。ISO 安装入口带 `lit.install.erase=1`：无键盘、自动选唯一候选盘并擦盘，装完关机提示拔盘（避免再次启动安装器重复擦同一块盘）；手动 `lit.install` 仍需键入 `ERASE`。写入只发生一次。磁盘上没有 qcow2，也没有 `/var/lit/LITFS9.img`：guest 盘就是 P3 分区本身。
 
 启动输入不被 PID 1 读取：`/init` 忽略终止类信号，内核参数带 `sysrq=0`；guest 的串口控制台由 QEMU 子进程继承。开机按键不能离开 nanny。
 

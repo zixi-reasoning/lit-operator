@@ -277,9 +277,12 @@ extension, not a distribution.
   RAM+BIOS/ROM+operator window is `lit.feed.compact=1`, and the root
   exposure file gates the P2 read-only SATA disk.
 - Installation runs once, from RAM, from the install initramfs
-  (`lit.install=DEV|auto`), with a typed `ERASE` confirmation; it writes
-  P1/P2/P3 and reboots. The boot initramfs is generated from the
-  installed rootfs, so there is no second image to keep in sync.
+  (`lit.install=DEV|auto`); it writes P1/P2/P3. The ISO install entries
+  pass `lit.install.erase=1`: no keyboard, auto-erase, then power off so
+  the medium can be removed (booting the installer again would erase the
+  same disk). A manual `lit.install` still needs the typed `ERASE`. The
+  boot initramfs is generated from the installed rootfs, so there is no
+  second image to keep in sync.
 - Boot input is not read by PID 1: `/init` ignores SIGINT/SIGQUIT/
   SIGTSTP/SIGHUP/SIGTERM, QEMU runs in its own session, and the kernel
   line carries `sysrq=0`. A key at boot cannot leave the nanny.
