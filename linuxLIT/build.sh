@@ -270,7 +270,7 @@ fi
 say "first idiot source: $kernel_src"
 say "first idiot: configuring a minimal LIT kernel (no distro config)"
 make -C "$kernel_src" ARCH=x86_64 defconfig
-"$kernel_src/scripts/kconfig/merge_config.sh" -m \
+"$kernel_src/scripts/kconfig/merge_config.sh" -O "$kernel_src" -m \
     "$kernel_src/.config" "$here/kernel.config"
 make -C "$kernel_src" ARCH=x86_64 olddefconfig
 say "first idiot: building bzImage + modules"
