@@ -1,4 +1,4 @@
-"""Install Linux LIT onto one whole disk, replacing whatever is there.
+"""Install Lit onto one whole disk, replacing whatever is there.
 
 The installer assembles the two idiots on one disk.  The first idiot is
 the classic CPU: it executes the low-level bytecode (64-bit
@@ -412,7 +412,7 @@ def confirm(info):
     say("EVERY partition and all data on this disk will be erased; "
         "p3 LITGUEST is left as one raw whole disk for QEMU.")
     try:
-        answer = input("Type ERASE to install Linux LIT on this disk: ")
+        answer = input("Type ERASE to install Lit on this disk: ")
     except EOFError:
         return False
     return answer.strip() == "ERASE"
@@ -608,7 +608,7 @@ def add_efi_entry(dev):
         say("no efivars: the fallback ESP path \\EFI\\BOOT\\BOOTX64.EFI boots")
         return
     subprocess.run(
-        ["efibootmgr", "-c", "-d", dev, "-p", "1", "-L", "Linux LIT",
+        ["efibootmgr", "-c", "-d", dev, "-p", "1", "-L", "Lit",
          "-l", r"\EFI\BOOT\BOOTX64.EFI"], check=False)
 
 
@@ -630,7 +630,7 @@ def prompt_remove_usb(info):
 
 def reboot():
     os.sync()
-    say("reboot into Linux LIT")
+    say("reboot into Lit")
     LIBC.reboot(ctypes.c_int(RB_AUTOBOOT))
     while True:
         time.sleep(3600)

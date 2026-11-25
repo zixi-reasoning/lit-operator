@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux LIT stub: the two-idiots assembler (the "stump", the make).
+# Lit stub: the two-idiots assembler (the "stump", the make).
 #
 # Two idiots:
 #   - The first idiot is the classic modern CPU, driven by the upstream
@@ -94,7 +94,7 @@ clean_dir() {
 
 usage() {
     cat <<'EOF'
-Linux LIT stub: the two-idiots assembler (the "stump", the make).
+Lit stub: the two-idiots assembler (the "stump", the make).
 
 Two idiots:
   the first idiot is the classic modern CPU, driven by the upstream Linux

@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-This repository is **Linux LIT**: the LIT Operator project.
+This repository is **Lit**: the LIT Operator project.
 
 ## What it is
 
@@ -230,7 +230,7 @@ extension, not a distribution.
 | `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
 | `stub.sh` | `img/` -> upstream kernel + LIT userland -> ISO/system disk; native Linux x86_64 or Docker/Podman; `--flash`, `--system-size` |
 | `img/` | user OS images; gitignored |
-| `DESIGN.md` | the Linux LIT design document |
+| `DESIGN.md` | the Lit design document |
 
 ## Invariants
 

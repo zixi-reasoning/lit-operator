@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux LIT: the two-idiots assembler, part one.
+# Lit: the two-idiots assembler, part one.
 #
 # The first idiot is the classic modern CPU running the upstream Linux
 # kernel.  It executes the low-level bytecode: 64-bit instructions,

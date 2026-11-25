@@ -1,5 +1,5 @@
 #!/bin/bash
-# Enter the Linux LIT rootfs and run the /lit interpreter.
+# Enter the Lit rootfs and run the /lit interpreter.
 #
 # /proc, /dev, /sys, /run and /tmp are bind-mounted from the host; the
 # rootfs has no init of its own.  Without arguments this is the /lit

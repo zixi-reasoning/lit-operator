@@ -1,8 +1,8 @@
 #!/bin/bash
-# Linux LIT: the two-idiots assembler, part two: the system disk.
+# Lit: the two-idiots assembler, part two: the system disk.
 #
 # mkdisk.sh takes the two idiots built by build.sh and installs them into
-# a raw Linux LIT system disk image (P1 ESP / P2 LITROOT / P3 LITGUEST)
+# a raw Lit system disk image (P1 ESP / P2 LITROOT / P3 LITGUEST)
 # by running the installer in QEMU with the first idiot (the upstream
 # Linux kernel) and the second idiot's install initramfs.  No ISO, no
 # distribution, no host GRUB.

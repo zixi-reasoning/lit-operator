@@ -1,5 +1,5 @@
 #!/bin/bash
-# Linux LIT: the two-idiots assembler, part two: the ISO.
+# Lit: the two-idiots assembler, part two: the ISO.
 #
 # mkiso.sh takes the two idiots built by build.sh and packs them into one
 # hybrid install/live ISO: the first idiot (the upstream Linux kernel)
@@ -82,32 +82,32 @@ if serial --unit=0 --speed=115200; then
     terminal_output console serial
 fi
 
-menuentry 'Install Linux LIT (screen)' --class linux {
+menuentry 'Install Lit (screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto \
           lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Install Linux LIT (serial)' --class linux {
+menuentry 'Install Lit (serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto \
           lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Run Linux LIT (live, screen)' --class linux {
+menuentry 'Run Lit (live, screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init console=tty0 loglevel=7 \
           sysrq=0 lit.guest.run=1
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Run Linux LIT (live, serial)' --class linux {
+menuentry 'Run Lit (live, serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init console=ttyS0,115200n8 \
           loglevel=7 sysrq=0 lit.guest.run=1
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Run Linux LIT (feed, screen)' --class linux {
+menuentry 'Run Lit (feed, screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init console=tty0 loglevel=7 \
           sysrq=0 lit.feed=1 lit.feed.panel=1
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Run Linux LIT (feed, serial)' --class linux {
+menuentry 'Run Lit (feed, serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init console=ttyS0,115200n8 \
           loglevel=7 sysrq=0 lit.feed=1 lit.feed.panel=1
     initrd /boot/linuxlit-install-$kver.img
