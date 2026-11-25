@@ -358,33 +358,44 @@ def vfio_bind_all(mode, guest):
           flush=True)
 
 
+def _mknod_from_sysfs(dirpath, node, devfile):
+    dev = read_file(devfile)
+    if ":" not in dev:
+        return False
+    try:
+        major, minor = (int(x) for x in dev.split(":"))
+    except ValueError:
+        return False
+    _mknod(dirpath, node, 0o660 | stat.S_IFCHR, os.makedev(major, minor))
+    return True
+
+
 def vfio_nodes():
-    """Expose /dev/vfio/vfio and the group nodes in the sealed /dev."""
+    """Expose /dev/vfio/vfio and the group nodes in the sealed /dev.
+
+    The container is a misc device with nodename "vfio/vfio" (sysfs:
+    /sys/class/misc/vfio); a group is a class device named by its id
+    (sysfs: /sys/class/vfio/17, devnode vfio/17).
+    """
     if not VFIO_BDFS:
         return
+    os.makedirs("/dev/vfio", exist_ok=True)
+    _mknod_from_sysfs("/dev/vfio", "vfio", "/sys/class/misc/vfio/dev")
     try:
         names = os.listdir("/sys/class/vfio")
     except OSError:
-        return
-    os.makedirs("/dev/vfio", exist_ok=True)
+        names = []
     for name in names:
-        dev = read_file("/sys/class/vfio/%s/dev" % name)
-        if ":" not in dev:
-            continue
-        try:
-            major, minor = (int(x) for x in dev.split(":"))
-        except ValueError:
-            continue
-        if name == "vfio":
-            node = "vfio"
-        elif name.isdigit():
+        if name.isdigit():
             node = name            # a group device: /sys/class/vfio/17
         elif name.startswith("noiommu-") and name[8:].isdigit():
             node = name[8:]
+        elif name == "vfio":
+            node = "vfio"
         else:
             continue
-        _mknod("/dev/vfio", node, 0o660 | stat.S_IFCHR,
-               os.makedev(major, minor))
+        _mknod_from_sysfs("/dev/vfio", node,
+                          "/sys/class/vfio/%s/dev" % name)
     print("lit: /dev/vfio nodes: %s"
           % " ".join(sorted(os.listdir("/dev/vfio"))), flush=True)
 
