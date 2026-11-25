@@ -340,7 +340,20 @@ def vfio_bind_all(mode, guest):
     for bdf, (cls, base, group) in devices.items():
         if base == PCI_CLASS_BRIDGE and group is not None:
             blocked.add(group)      # VFIO cannot pass a bridge
-    if karg("lit.devices.gpu") != "1":
+    groups = {}
+    for bdf, (cls, base, group) in devices.items():
+        if group is not None:
+            groups.setdefault(group, []).append(bdf)
+    devices_mode = karg("lit.devices")
+    if devices_mode == "print":
+        for group, members in sorted(groups.items()):
+            desc = []
+            for bdf in members:
+                cls, base, _ = devices[bdf]
+                desc.append("%s(0x%06x)" % (bdf, cls))
+            print("lit: group %d: %s" % (group, " ".join(desc)),
+                  flush=True)
+    if karg("lit.devices.gpu") != "1" and devices_mode != "all":
         # An iGPU has no usable FLR and QEMU stalls in its reset; keep
         # the whole display group on the host (the VT console needs it
         # too) unless the caller explicitly opts in.
@@ -348,12 +361,8 @@ def vfio_bind_all(mode, guest):
             if base == 0x03 and group is not None:
                 blocked.add(group)
                 print("lit: display group %d (%s) stays on the host "
-                      "(lit.devices.gpu=1 to pass it)" % (group, bdf),
-                      flush=True)
-    groups = {}
-    for bdf, (cls, base, group) in devices.items():
-        if group is not None:
-            groups.setdefault(group, []).append(bdf)
+                      "(lit.devices.gpu=1 or lit.devices=all to pass it)"
+                      % (group, bdf), flush=True)
     # A group is owned by QEMU only when every member is passed; one
     # bridge / memory controller / IOMMU member makes the whole group
     # unusable ("depends on group N, which is not owned").
