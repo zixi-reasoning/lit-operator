@@ -560,7 +560,8 @@ def write_grub_cfg(fs_uuid, part_uuid):
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
     common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
-              "init=/init" % part_uuid)
+              "init=/init amd_iommu=on intel_iommu=on iommu=pt"
+              % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"
         "    insmod part_gpt\n"

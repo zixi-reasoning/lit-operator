@@ -286,6 +286,15 @@ extension, not a distribution.
   `/dev/kvm` exists, TCG `-cpu max` otherwise. The feed mode (`-S`) is
   the LIT-only path; the default `Run LIT` runs the guest. No second
   compute engine, no guest instruction decoder.
+- Physical devices: guest run passes the real machine. `/init` scans
+  every PCI endpoint, keeps the disk controller's IOMMU group on the
+  host and binds the rest to `vfio-pci`; QEMU attaches them as-is
+  (`-device vfio-pci,host=...`), so the guest sees the real APU/GPU/NIC/
+  USB, never models. The disk is the one seam: LITGUEST is the only
+  whole disk QEMU sees; P1/P2 are never attached. The installed kernel
+  line carries `amd_iommu=on intel_iommu=on iommu=pt`. Feed mode keeps
+  the devices on the host (the htop panel owns the console);
+  `lit.devices=host` opts out.
 - The installed GRUB has `Run LIT` (default 0), `Run LIT (feed,
   diagnostic)`, and, when `/opt/lit/guest.img` exists, `Install guest OS
   in QEMU`. The ISO has install + live + feed entries; the current

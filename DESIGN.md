@@ -273,7 +273,7 @@ P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AH
 
 构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品仍然是 upstream Linux + Miniconda + QEMU + LIT；容器里的 Debian 不会被复制进产品。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。64G U 盘的系统盘大小由 `--system-size` 或闪存盘自动决定。
 
-物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘；CPU 用 KVM `-cpu host` 和全部逻辑核，把整个物理 CPU 特征集交给 guest（无 KVM 时才退回 TCG `-cpu max`）。不做 9p/virtiofs 文件共享，不用阉割 CPU，不做第二套计算引擎。
+物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘；CPU 用 KVM `-cpu host` 和全部逻辑核，把整个物理 CPU 特征集交给 guest（无 KVM 时才退回 TCG `-cpu max`）。物理设备走 VFIO 直通：`/init` 扫描全部 PCI endpoint，把磁盘控制器的 IOMMU group 留在宿主，其余绑到 `vfio-pci` 原样交给 QEMU（真 APU/GPU/NIC/USB，不是模型）；唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。feed 模式设备留在宿主（htop 面板要控制台），`lit.devices=host` 可关。不做 9p/virtiofs 文件共享，不用阉割 CPU，不做第二套计算引擎。
 
 内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面只有一个 ABI 用户态 `/init` + `/lit`，负责把 LIT 这个赛博字节码大怪物跑起来，QEMU 只是 guest 的机器。不接不必要的外设，不复制发行版包装；guest 的 Arch/Alpine 与宿主无关，P3 是 OS-agnostic 的整盘。`stub.sh` 可以把整条苹果流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 64G U 盘，R9 上量 ns。
 

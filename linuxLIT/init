@@ -34,6 +34,13 @@ is present (TCG -cpu max otherwise); the LIT feed mode pauses QEMU with -S
 and ticks the guest RAM mapping in place (lit.feed.compact=1 keeps the old
 RAM+BIOS/ROM+operator compact window).
 
+On guest run the nanny scans every PCI endpoint, keeps the disk
+controller's IOMMU group on the host and binds the rest to vfio-pci, so
+QEMU hands the guest the real APU/GPU/NIC/USB as-is
+(-device vfio-pci,host=...).  The disk stays the one seam: LITGUEST is
+the only whole disk QEMU sees.  Feed mode keeps the devices on the host
+(the htop panel owns the console); lit.devices=host opts out.
+
 The kernel is the first idiot's end: upstream Linux built by build.sh
 (latest stable or Linus's master, or ``KERNEL_SRC``), not a distro
 kernel.  The rootfs is the minimal LIT userland -- the second idiot:
@@ -191,6 +198,202 @@ def root_expose():
     return False
 
 
+# --- physical devices: the guest is the machine, the disk is the seam --
+#
+# The guest is not a VFIO-less VM: every PCI endpoint we can hand over is
+# bound to vfio-pci and passed to QEMU as-is, so the APU/GPU, the NIC, the
+# USB controllers and the rest are the real devices, not models.  The one
+# seam is the disk: the controller that backs LITGUEST (and the LIT root)
+# stays on the host, and QEMU exposes LITGUEST as one whole AHCI disk;
+# P1/P2 are never attached.  Feed mode keeps every device on the host:
+# the feed is the diagnostic path and htop owns the console.
+# ``lit.devices=host`` opts out.
+
+PCI_CLASS_BRIDGE = 0x06
+PCI_CLASS_MEMORY = 0x05
+PCI_CLASS_IOMMU = 0x0806
+
+VFIO_BDFS = []
+VFIO_GROUPS = set()
+
+
+def write_file(path, text):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _bdf(text):
+    if len(text) != 12 or text[4] != ":" or text[7] != ":" or text[10] != ".":
+        return False
+    return all(c in "0123456789abcdef"
+               for c in text.replace(":", "").replace(".", ""))
+
+
+def block_controller(dev):
+    """The PCI BDF of the controller that owns a block device."""
+    if not dev:
+        return None
+    name = os.path.basename(os.path.realpath(dev))
+    base = "/sys/class/block/" + name
+    if os.path.exists(base + "/partition"):
+        disk = os.path.basename(os.path.dirname(os.path.realpath(base)))
+        base = "/sys/class/block/" + disk
+    found = None
+    for part in os.path.realpath(base).split(os.sep):
+        if _bdf(part):
+            found = part
+    return found
+
+
+def root_device():
+    try:
+        with open("/proc/self/mounts", "r", encoding="utf-8") as fh:
+            for line in fh:
+                fields = line.split()
+                if len(fields) > 1 and fields[1] == "/":
+                    return fields[0]
+    except OSError:
+        pass
+    return None
+
+
+def iommu_group(bdf):
+    link = "/sys/bus/pci/devices/%s/iommu_group" % bdf
+    try:
+        return int(os.path.basename(os.path.realpath(link)))
+    except (OSError, ValueError):
+        return None
+
+
+def pci_class(bdf):
+    try:
+        return int(read_file("/sys/bus/pci/devices/%s/class" % bdf), 16)
+    except ValueError:
+        return 0
+
+
+def vfio_bound(bdf):
+    link = "/sys/bus/pci/devices/%s/driver" % bdf
+    try:
+        return os.path.basename(os.path.realpath(link)) == "vfio-pci"
+    except OSError:
+        return False
+
+
+def bind_vfio(bdf):
+    base = "/sys/bus/pci/devices/" + bdf
+    if vfio_bound(bdf):
+        return True
+    try:
+        driver = base + "/driver"
+        if os.path.exists(driver):
+            write_file(driver + "/unbind", bdf)
+        override = base + "/driver_override"
+        if os.path.exists(override):
+            write_file(override, "vfio-pci")
+            write_file("/sys/bus/pci/drivers/vfio-pci/bind", bdf)
+        else:
+            write_file("/sys/bus/pci/drivers/vfio-pci/new_id",
+                       "%s %s" % (read_file(base + "/vendor"),
+                                  read_file(base + "/device")))
+        return vfio_bound(bdf)
+    except OSError as exc:
+        print("lit: vfio bind %s failed: %s" % (bdf, exc), flush=True)
+        return False
+
+
+def vfio_bind_all(mode, guest):
+    """Scan every PCI endpoint; hand the machine over except the disk."""
+    global VFIO_BDFS, VFIO_GROUPS
+    if karg("lit.devices") in ("host", "none", "0"):
+        print("lit: device passthrough disabled (lit.devices)", flush=True)
+        return
+    if mode not in ("guest", "install"):
+        print("lit: %s mode keeps physical devices on the host" % mode,
+              flush=True)
+        return
+    if not os.path.exists("/sys/bus/pci/drivers/vfio-pci"):
+        print("lit: no vfio-pci in this kernel; devices stay on the host",
+              flush=True)
+        return
+    disk = set()
+    for dev in (guest, root_device()):
+        bdf = block_controller(dev)
+        if bdf:
+            disk.add(bdf)
+    if not disk:
+        print("lit: cannot locate the disk controller; no passthrough",
+              flush=True)
+        return
+    devices = {}
+    for bdf in os.listdir("/sys/bus/pci/devices"):
+        cls = pci_class(bdf)
+        devices[bdf] = (cls, cls >> 16, iommu_group(bdf))
+    blocked = set()
+    for bdf in disk:
+        group = devices.get(bdf, (0, 0, None))[2]
+        if group is None:
+            print("lit: disk controller %s has no IOMMU group; no "
+                  "passthrough" % bdf, flush=True)
+            return
+        blocked.add(group)
+    for bdf, (cls, base, group) in devices.items():
+        if base == PCI_CLASS_BRIDGE and group is not None:
+            blocked.add(group)      # VFIO cannot pass a bridge
+    passed = []
+    for bdf, (cls, base, group) in sorted(devices.items()):
+        if group is None or group in blocked:
+            continue
+        if base in (PCI_CLASS_BRIDGE, PCI_CLASS_MEMORY):
+            continue
+        if (cls >> 8) == PCI_CLASS_IOMMU:
+            continue
+        passed.append(bdf)
+    for bdf in passed:
+        if bind_vfio(bdf):
+            VFIO_BDFS.append(bdf)
+            VFIO_GROUPS.add(devices[bdf][2])
+    print("lit: passthrough %d PCI devices in %d IOMMU groups; disk seam: %s"
+          % (len(VFIO_BDFS), len(VFIO_GROUPS), " ".join(sorted(disk))),
+          flush=True)
+
+
+def vfio_nodes():
+    """Expose /dev/vfio/vfio and the group nodes in the sealed /dev."""
+    if not VFIO_BDFS:
+        return
+    try:
+        names = os.listdir("/sys/class/vfio")
+    except OSError:
+        return
+    os.makedirs("/dev/vfio", exist_ok=True)
+    for name in names:
+        dev = read_file("/sys/class/vfio/%s/dev" % name)
+        if ":" not in dev:
+            continue
+        try:
+            major, minor = (int(x) for x in dev.split(":"))
+        except ValueError:
+            continue
+        if name == "vfio":
+            node = "vfio"
+        elif name.startswith("vfio") and name[4:].isdigit():
+            node = name[4:]
+        else:
+            continue
+        _mknod("/dev/vfio", node, 0o660 | stat.S_IFCHR,
+               os.makedev(major, minor))
+    print("lit: /dev/vfio nodes: %s"
+          % " ".join(sorted(os.listdir("/dev/vfio"))), flush=True)
+
+
+def vfio_qemu_args():
+    args = []
+    for bdf in VFIO_BDFS:
+        args += ["-device", "vfio-pci,host=" + bdf]
+    return args
+
+
 def guest_image():
     path = karg("lit.guest.image") or GUEST_IMAGE
     return path if os.path.exists(path) else None
@@ -244,6 +447,7 @@ def qemu_args(guest, litroot, expose, mode, image):
             args += ["-boot", "order=c"]
     else:
         args += ["-boot", "order=c"]
+    args += vfio_qemu_args()     # the real APU/GPU/NIC/USB, passed as-is
     return args
 
 LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
@@ -280,6 +484,8 @@ DEV_NODES = (
     ("tty", 5, 0), ("console", 5, 1),
 )
 CAP_DAC_OVERRIDE = 1
+CAP_SYS_RAWIO = 17
+CAP_SYS_ADMIN = 21
 LINUX_CAPABILITY_VERSION_3 = 0x20080522
 
 
@@ -489,10 +695,11 @@ def seal_dev(guest, litroot):
     return True
 
 
-def drop_caps():
+def drop_caps(extra=0):
     """Drop every capability except CAP_DAC_OVERRIDE (the raw disk file is
-    root-owned).  No mount/module/rawio/mknod afterwards."""
-    keep = 1 << CAP_DAC_OVERRIDE
+    root-owned).  VFIO passthrough keeps CAP_SYS_RAWIO/CAP_SYS_ADMIN for
+    QEMU; no mount/module/mknod afterwards."""
+    keep = (1 << CAP_DAC_OVERRIDE) | extra
     hdr = _CapHeader(LINUX_CAPABILITY_VERSION_3, 0)
     data = (_CapData * 2)()
     data[0].effective = keep
@@ -500,8 +707,7 @@ def drop_caps():
     if LIBC.capset(ctypes.byref(hdr), ctypes.byref(data)) != 0:
         print("lit: capset: %s" % os.strerror(ctypes.get_errno()), flush=True)
         return False
-    print("lit: capabilities dropped (only CAP_DAC_OVERRIDE kept)",
-          flush=True)
+    print("lit: capabilities dropped (keep mask 0x%x)" % keep, flush=True)
     return True
 
 
@@ -744,8 +950,14 @@ def main():
              "yes" if litroot else "no", image or "none", mode), flush=True)
     print("lattice: |D| < %d for a strict-less knot; the ring placeholder "
           "is a rotation, not that knot" % LATTICE_HALT_TICKS, flush=True)
+    vfio_bind_all(mode, guest)
     seal_dev_ok = seal_dev(guest, litroot)
-    caps_ok = drop_caps()
+    if seal_dev_ok:
+        vfio_nodes()
+    extra = 0
+    if VFIO_BDFS:
+        extra = (1 << CAP_SYS_RAWIO) | (1 << CAP_SYS_ADMIN)
+    caps_ok = drop_caps(extra)
     if not (seal_dev_ok and caps_ok):
         print("lit: isolation incomplete; qemu is NOT started", flush=True)
         while True:
