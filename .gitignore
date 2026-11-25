@@ -6,3 +6,6 @@ __pycache__/
 litfs/
 live/*.iso
 img/
+
+# stray kernel .config (build artifact)
+/.config
