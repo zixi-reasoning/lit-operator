@@ -689,7 +689,21 @@ def write_grub_cfg(fs_uuid, part_uuid):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
     os.chmod(path, 0o644)
-    say("grub.cfg: %s (%d entries)" % (path, len(entries)))
+    # grub-install here is Debian's: its prefix is /boot/grub, while the
+    # menu lives in /boot/grub2; a removable EFI core may also search its
+    # own ESP.  The config is self-contained (each entry searches the LIT
+    # root by UUID), so put the same text at every prefix in play.
+    copies = [NEWROOT + "/boot/grub/grub.cfg",
+              ESP + "/EFI/BOOT/grub.cfg",
+              ESP + "/boot/grub/grub.cfg",
+              ESP + "/boot/grub2/grub.cfg"]
+    for copy in copies:
+        os.makedirs(os.path.dirname(copy), exist_ok=True)
+        with open(copy, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.chmod(copy, 0o644)
+    say("grub.cfg: %s (%d entries, +%d prefix copies)"
+        % (path, len(entries), len(copies)))
 
 
 def install_grub():
