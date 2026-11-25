@@ -122,19 +122,19 @@ rm -f "$out" "$out.sha256"
 
 say "verifying $out"
 xorriso -indev "$out" -report_el_torito plain 2>/dev/null |
-    grep -q 'El Torito' || die "no El Torito boot catalog"
+    grep 'El Torito' >/dev/null || die "no El Torito boot catalog"
 xorriso -indev "$out" -report_system_area plain 2>/dev/null |
-    grep -qiE 'GPT|protective|MBR' || die "no hybrid system area"
+    grep -iE 'GPT|protective|MBR' >/dev/null || die "no hybrid system area"
 xorriso -indev "$out" -pvd_info 2>/dev/null |
-    grep -q "$volid" || die "volume label is not $volid"
+    grep "$volid" >/dev/null || die "volume label is not $volid"
 for f in "/boot/vmlinuz-$kver" "/boot/linuxlit-install-$kver.img" \
          "/boot/grub/grub.cfg" "/boot/grub2/grub.cfg"; do
     xorriso -indev "$out" -find "$f" -exec report_lba >/dev/null 2>&1 ||
         die "missing $f in the ISO"
 done
 zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
-    grep -qE '(^|/)(init|install\.py|modules\.list|find|du|grub2-install|mkfs\.ext4)$' ||
-    die "install initramfs is missing a required file"
+    grep -E '(^|/)(init|install\.py|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
+        >/dev/null || die "install initramfs is missing a required file"
 sha256sum "$out" >"$out.sha256"
 
 say "two-idiots ISO: $out ($(du -h "$out" | cut -f1))"
