@@ -1,25 +1,23 @@
 """Install Linux LIT onto one whole disk, replacing whatever is there.
 
+The disk is partitioned into three territories before anything is written:
+
+    p1   1 GiB vfat  LITEFI     ESP: GRUB, BOOTX64.EFI
+    p2   fixed ext4  LITROOT    LIT rootfs, kernel, guest image (hidden)
+    p3   rest  raw   LITGUEST   the one whole disk exposed to QEMU
+
+The LIT root (p2) and the ESP (p1) are never attached to QEMU by default.
+QEMU only receives p3 as a whole SATA/AHCI disk, so a guest installer sees
+one blank disk and cannot see the LIT layer.  The optional root-exposure
+file can attach p2 read-only as a second SATA disk.
+
 Runs from the install initramfs when the kernel command line carries
-``lit.install=DEV``.  The LIT rootfs is already in memory, the target
-disk is not mounted and no file of the old system is read: the installer
-runs exactly once, from RAM, and then reboots into the installed system.
-
-Layout it writes:
-
-    p1   1 GiB vfat   LITEFI   -> /boot/efi   (GRUB EFI, BOOTX64.EFI)
-    p2   the rest     ext4     -> /           (LIT rootfs)
-         /boot/vmlinuz-KVER
-         /boot/linuxlit-KVER.img   (boot initramfs, made here on the disk)
-         /var/lit/LITFS9.img       (raw ext4 virtual disk, QEMU format=raw)
-
-The final GRUB menu has one entry, ``Run LIT``; there is no second
-system and no qcow2 layer anywhere.  The boot initramfs is generated at
-install time from the installed rootfs, so the disk and the initramfs
-are the same bits by construction.
+``lit.install=DEV`` or ``lit.install=auto``.  It runs exactly once, from
+RAM, and then reboots.
 """
 import ctypes
 import os
+import re
 import stat
 import subprocess
 import time
@@ -27,11 +25,20 @@ import time
 NEWROOT = "/newroot"
 ESP = NEWROOT + "/boot/efi"
 ESP_START = "1MiB"
-ESP_END = "1025MiB"          # 1 MiB alignment + 1 GiB ESP
-RAW_MAX = 256 << 30          # LITFS9.img: raw ext4, at most 256G
-RAW_NAME = "LITFS9.img"
+ESP_END = "1025MiB"
+EFI_LABEL = "LITEFI"
+ROOT_LABEL = "LITROOT"
+GUEST_LABEL = "LITGUEST"
+ROOT_MAX_MIB = 16384
+ROOT_MIN_MIB = 10240
+MIN_GUEST_MIB = 4096
 KVER = os.uname().release
+RAW_NAME = "LITFS9.img"          # legacy name, only used in exclude lists
+GUEST_IMAGE = "/opt/lit/guest.img"
+TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+os.environ["PATH"] = TOOL_PATH
 
+RB_AUTOBOOT = 0x01234567
 LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
 _MOUNT = LIBC.mount
 _MOUNT.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
@@ -40,13 +47,16 @@ _MOUNT.restype = ctypes.c_int
 _UMOUNT2 = LIBC.umount2
 _UMOUNT2.argtypes = [ctypes.c_char_p, ctypes.c_int]
 _UMOUNT2.restype = ctypes.c_int
+MNT_DETACH = 2
 
-RB_AUTOBOOT = 0x01234567
+PSEUDO = re.compile(r"^(loop|ram|zram|sr|fd|nbd|rbd|dm-|md|mtdblock)")
+WHOLE = re.compile(r"^(nvme\d+(?:c\d+)?n\d+|mmcblk\d+|sd[a-z]+|"
+                   r"vd[a-z]+|xvd[a-z]+|hd[a-z]+)$")
+SECURE_BOOT = ("/sys/firmware/efi/efivars/"
+               "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
 
-# PID 1 starts with a minimal environment (there is no login shell), so
-# subprocess must not rely on an inherited PATH.
-TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
-os.environ["PATH"] = TOOL_PATH
+LAST_STAGE = "select"
+TOUCHED = False
 
 
 def say(msg):
@@ -58,9 +68,40 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, check=True, **kw)
 
 
-def node(dev, n):
-    """Partition n of a whole disk: nvme0n1p1, sda1, vda1."""
-    return "%sp%d" % (dev, n) if dev[-1].isdigit() else "%s%d" % (dev, n)
+def read(path, default=""):
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return default
+
+
+def karg(key):
+    prefix = key + "="
+    try:
+        with open("/proc/cmdline", "r", encoding="utf-8") as fh:
+            toks = fh.read().split()
+    except OSError:
+        return None
+    for tok in toks:
+        if tok.startswith(prefix):
+            return tok[len(prefix):]
+    return None
+
+
+def human(n):
+    if n >= 1 << 30:
+        return "%.1f GiB" % (n / (1 << 30))
+    return "%.0f MiB" % (n / (1 << 20))
+
+
+def partition_node(dev, n):
+    name = os.path.basename(os.path.realpath(dev))
+    if name.startswith(("nvme", "mmcblk")):
+        return dev + "p%d" % n
+    if WHOLE.match(name):
+        return dev + str(n)
+    raise ValueError("cannot derive partition name for %s" % dev)
 
 
 def wait_node(path, timeout=15.0):
@@ -84,28 +125,23 @@ def mount(source, target, fstype=None, flags=0):
 
 
 def unmount(target):
-    rc = _UMOUNT2(target.encode(), 2)  # MNT_DETACH
+    rc = _UMOUNT2(target.encode(), MNT_DETACH)
     if rc != 0:
         say("umount %s: %s" % (target, os.strerror(ctypes.get_errno())))
     return rc == 0
 
 
-def partuuid(path):
-    name = os.path.basename(path)
-    try:
-        with open("/sys/class/block/%s/uevent" % name, "r",
-                  encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("PARTUUID="):
-                    return line.strip().split("=", 1)[1]
-    except OSError:
-        pass
+def partuuid(part):
+    name = os.path.basename(part)
+    for line in read("/sys/class/block/%s/uevent" % name).splitlines():
+        if line.startswith("PARTUUID="):
+            return line.split("=", 1)[1]
     return None
 
 
 def fsuuid(dev):
-    out = subprocess.check_output(
-        ["blkid", "-s", "UUID", "-o", "value", dev], text=True)
+    out = subprocess.check_output(["blkid", "-s", "UUID", "-o", "value", dev],
+                                  text=True)
     uuid = out.strip()
     if not uuid:
         raise RuntimeError("no filesystem UUID on %s" % dev)
@@ -113,29 +149,249 @@ def fsuuid(dev):
 
 
 def disk_bytes(dev):
-    name = os.path.basename(dev)
-    with open("/sys/class/block/%s/size" % name, "r", encoding="utf-8") as fh:
-        return int(fh.read().strip()) * 512
+    name = os.path.basename(os.path.realpath(dev))
+    return int(read("/sys/class/block/%s/size" % name, "0")) * 512
 
 
-def describe(dev):
-    name = os.path.basename(dev)
-    model = ""
+def transport(name):
+    rp = os.path.realpath("/sys/class/block/%s/device" % name)
+    for tag, label in (("/usb", "usb"), ("/nvme", "nvme"),
+                       ("/virtio", "virtio"), ("/mmc", "mmc"),
+                       ("/ata", "sata")):
+        if tag in rp:
+            return label
+    return "scsi"
+
+
+def is_iso(dev):
     try:
-        with open("/sys/class/block/%s/device/model" % name, "r",
-                  encoding="utf-8") as fh:
-            model = " " + fh.read().strip()
+        with open(dev, "rb") as fh:
+            fh.seek(0x8001)
+            return fh.read(5) == b"CD001"
     except OSError:
-        pass
-    return "%s (%s%.1f GiB)" % (dev, model, disk_bytes(dev) / (1 << 30))
+        return False
 
 
-def confirm(dev):
-    say("target disk: %s" % describe(dev))
-    subprocess.run(["parted", "-s", dev, "unit", "MiB", "print"],
+def secure_boot():
+    try:
+        with open(SECURE_BOOT, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return False
+    return len(data) >= 5 and data[4] == 1
+
+
+def mounted_disks():
+    names = set()
+    try:
+        with open("/proc/self/mountinfo", "r", encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return names
+    for line in lines:
+        fields = line.split()
+        if len(fields) < 3:
+            continue
+        link = os.path.realpath("/sys/dev/block/" + fields[2])
+        name = os.path.basename(link)
+        if os.path.exists("/sys/class/block/%s/partition" % name):
+            name = os.path.basename(os.path.dirname(link))
+        names.add(name)
+    return names
+
+
+def medium_disks():
+    """Whole disks that carry the install medium (label or ISO9660)."""
+    names = set()
+    serials = set()
+    spec = karg("lit.medium")
+    paths = []
+    if spec:
+        if spec.startswith("LABEL="):
+            out = subprocess.run(["blkid", "-L", spec[6:]],
+                                 capture_output=True, text=True)
+            paths = out.stdout.split()
+        elif spec.startswith("UUID="):
+            out = subprocess.run(["blkid", "-U", spec[5:]],
+                                 capture_output=True, text=True)
+            paths = out.stdout.split()
+        elif spec.startswith("PARTUUID="):
+            out = subprocess.run(["blkid", "-t", "PARTUUID=" + spec[9:]],
+                                 capture_output=True, text=True)
+            paths = [p.rstrip(":") for p in out.stdout.split()
+                     if p.startswith("/dev/")]
+        elif spec.startswith("/dev/"):
+            paths = [spec]
+    for path in paths:
+        real = os.path.realpath(path)
+        name = os.path.basename(real)
+        if os.path.exists("/sys/class/block/%s/partition" % name):
+            name = os.path.basename(
+                os.path.dirname(os.path.realpath("/sys/class/block/" + name)))
+        names.add(name)
+    for name in sorted(os.listdir("/sys/class/block")):
+        if not WHOLE.match(name):
+            continue
+        dev = "/dev/" + name
+        if os.path.exists(dev) and is_iso(dev):
+            names.add(name)
+    return names
+
+
+def disk_info(name):
+    base = "/sys/class/block/" + name
+    if not WHOLE.match(name) or not os.path.exists(base + "/device"):
+        return None
+    if os.path.exists(base + "/partition"):
+        return None
+    path = "/dev/" + name
+    if not os.path.exists(path):
+        return None
+    size = int(read(base + "/size", "0")) * 512
+    if size <= 0:
+        return None
+    holders = []
+    for d in ("holders", "slaves"):
+        try:
+            holders += os.listdir(base + "/" + d)
+        except OSError:
+            pass
+    return {
+        "name": name,
+        "path": path,
+        "key": os.path.realpath(base),
+        "model": read(base + "/device/model") or "?",
+        "vendor": read(base + "/device/vendor"),
+        "serial": read(base + "/device/serial") or read(base + "/serial"),
+        "size": size,
+        "removable": read(base + "/removable", "0") == "1",
+        "ro": read(base + "/ro", "0") == "1",
+        "transport": transport(name),
+        "holders": holders,
+    }
+
+
+def whole_disks():
+    end = time.monotonic() + 10.0
+    while True:
+        out = []
+        try:
+            names = sorted(os.listdir("/sys/class/block"))
+        except OSError:
+            names = []
+        for name in names:
+            if PSEUDO.match(name):
+                continue
+            info = disk_info(name)
+            if info:
+                out.append(info)
+        if out or time.monotonic() >= end:
+            return out
+        time.sleep(0.1)
+
+
+def min_size():
+    floor = (1 << 30) + (ROOT_MIN_MIB << 20) + (MIN_GUEST_MIB << 20)
+    override = karg("lit.min_size")
+    if override:
+        try:
+            return max(floor, int(override) << 30)
+        except ValueError:
+            pass
+    return floor + (512 << 20)
+
+
+def exclude_reason(info, medium, mounted):
+    if info["removable"] and karg("lit.include_removable") != "1":
+        return "removable"
+    if info["name"] in medium or (
+            info["serial"] and info["serial"] in medium):
+        return "install medium"
+    if info["name"] in mounted:
+        return "mounted"
+    if info["ro"]:
+        return "read-only"
+    if info["holders"]:
+        return "holder/slave: " + ",".join(info["holders"])
+    if info["size"] < min_size():
+        return "too small (%s < %s)" % (human(info["size"]),
+                                        human(min_size()))
+    return None
+
+
+def describe(info):
+    serial = " sn=" + info["serial"] if info["serial"] else ""
+    return "/dev/%s [%s] %s %s %s%s" % (
+        info["name"], info["transport"], info["model"],
+        human(info["size"]), "removable" if info["removable"] else "fixed",
+        serial)
+
+
+def show_candidates(disks, medium, mounted):
+    for info in disks:
+        why = exclude_reason(info, medium, mounted)
+        if why is None:
+            say("  candidate: " + describe(info))
+        else:
+            say("  skip:      %s (%s)" % (describe(info), why))
+
+
+def choose_target(spec):
+    medium = medium_disks()
+    mounted = mounted_disks()
+    disks = whole_disks()
+    show_candidates(disks, medium, mounted)
+
+    if spec and spec != "auto":
+        real = os.path.realpath(spec)
+        name = os.path.basename(real)
+        info = disk_info(name)
+        if info is None:
+            raise ValueError("%s is not a whole disk" % spec)
+        why = exclude_reason(info, medium, mounted)
+        if why is not None:
+            raise ValueError("%s: %s" % (spec, why))
+        return info
+
+    good = [d for d in disks if exclude_reason(d, medium, mounted) is None]
+    if not good:
+        raise RuntimeError("no install target disk found; refusing to guess")
+    if len(good) == 1:
+        say("target: " + describe(good[0]))
+        return good[0]
+    say("select the target disk:")
+    for i, info in enumerate(good, 1):
+        say("  [%d] %s" % (i, describe(info)))
+    while True:
+        answer = input("Select target disk 1-%d (q to abort): " % len(good))
+        if answer.strip().lower() == "q":
+            raise RuntimeError("aborted")
+        try:
+            n = int(answer)
+        except ValueError:
+            continue
+        if 1 <= n <= len(good):
+            info = good[n - 1]
+            again = disk_info(info["name"])
+            if again is None:
+                raise RuntimeError("target disappeared")
+            why = exclude_reason(again, medium, mounted_disks())
+            if why is not None:
+                raise RuntimeError("%s: %s" % (info["name"], why))
+            return again
+
+
+def confirm(info):
+    say("target disk: %s" % describe(info))
+    subprocess.run(["parted", "-s", info["path"], "unit", "MiB", "print"],
                    check=False)
-    say("EVERY partition and all data on this disk will be erased.")
-    say("The installed Fedora is not kept; the disk becomes LIT only.")
+    if secure_boot() and karg("lit.force_sb") != "1":
+        raise RuntimeError(
+            "Secure Boot is ON; the LIT GRUB/kernel are unsigned. "
+            "Disable Secure Boot in firmware (or lit.force_sb=1 for a "
+            "throwaway test) before erasing this disk.")
+    say("EVERY partition and all data on this disk will be erased; "
+        "p3 LITGUEST is left as one raw whole disk for QEMU.")
     try:
         answer = input("Type ERASE to install Linux LIT on this disk: ")
     except EOFError:
@@ -144,22 +400,60 @@ def confirm(dev):
 
 
 def make_partitions(dev):
+    global TOUCHED, LAST_STAGE
+    total = disk_bytes(dev)
+    disk_mib = total >> 20
+    root_mib = min(ROOT_MAX_MIB, max(ROOT_MIN_MIB, disk_mib // 6))
+    override = karg("lit.rootmib")
+    if override:
+        try:
+            root_mib = int(override)
+        except ValueError:
+            pass
+    root_mib = max(ROOT_MIN_MIB,
+                   min(root_mib, disk_mib - 1025 - MIN_GUEST_MIB - 64))
+    p2_end = 1025 + root_mib
+    if p2_end + MIN_GUEST_MIB + 64 > disk_mib:
+        root_mib = max(ROOT_MIN_MIB, disk_mib - 1025 - MIN_GUEST_MIB - 64)
+        p2_end = 1025 + root_mib
+    if p2_end + 64 >= disk_mib:
+        raise RuntimeError("disk too small for ESP + LITROOT + LITGUEST")
+
+    LAST_STAGE = "wipefs"
+    sh(["wipefs", "-a", dev])
+    TOUCHED = True
+    LAST_STAGE = "partitions"
     sh(["parted", "-s", dev, "mklabel", "gpt"])
-    sh(["parted", "-s", dev, "mkpart", "LITEFI", "fat32",
+    sh(["parted", "-s", dev, "mkpart", EFI_LABEL, "fat32",
         ESP_START, ESP_END])
     sh(["parted", "-s", dev, "set", "1", "esp", "on"])
-    sh(["parted", "-s", dev, "mkpart", "LITROOT", "ext4",
-        ESP_END, "100%"])
-    p1, p2 = node(dev, 1), node(dev, 2)
-    for p in (p1, p2):
+    sh(["parted", "-s", dev, "mkpart", ROOT_LABEL, "ext4",
+        ESP_END, "%dMiB" % p2_end])
+    sh(["parted", "-s", dev, "mkpart", GUEST_LABEL,
+        "%dMiB" % p2_end, "100%"])
+    p1, p2, p3 = (partition_node(dev, n) for n in (1, 2, 3))
+    for p in (p1, p2, p3):
         if not wait_node(p):
             raise FileNotFoundError("partition never appeared: %s" % p)
-    return p1, p2
+    if not wait_node(p2):
+        raise FileNotFoundError(p2)
+    time.sleep(0.2)
+    root_uuid = partuuid(p2)
+    if not root_uuid:
+        raise RuntimeError("no PARTUUID for %s" % p2)
+    say("partitions: p1=%s p2=%s (%d MiB) p3=%s (raw guest disk)"
+        % (p1, p2, root_mib, p3))
+    return p1, p2, p3, root_uuid
 
 
-def make_filesystems(p1, p2):
-    sh(["mkfs.vfat", "-F", "32", "-n", "LITEFI", p1])
-    sh(["mkfs.ext4", "-F", "-m", "0", "-L", "LITROOT", p2])
+def make_filesystems(p1, p2, p3):
+    global LAST_STAGE
+    LAST_STAGE = "filesystems"
+    sh(["mkfs.vfat", "-F", "32", "-n", EFI_LABEL, p1])
+    sh(["mkfs.ext4", "-F", "-q", "-m", "0", "-L", ROOT_LABEL, p2])
+    # p3 stays raw: wipe old signatures but never format it on the host.
+    sh(["wipefs", "-a", p3])
+    say("guest disk p3 left raw (whole disk for QEMU)")
 
 
 def mount_target(p1, p2):
@@ -174,6 +468,8 @@ def mount_target(p1, p2):
 
 def copy_rootfs():
     """The running initramfs root is the rootfs: copy it, skip mountpoints."""
+    global LAST_STAGE
+    LAST_STAGE = "rootfs"
     cmd = ["rsync", "-aHAX", "--one-file-system"]
     for path in (NEWROOT, "/proc", "/sys", "/dev", "/run", "/tmp"):
         cmd += ["--exclude", path]
@@ -198,19 +494,18 @@ def install_kernel():
 
 
 def make_boot_initramfs(out):
-    """Pack the installed rootfs into the initramfs this disk will boot.
-
-    -xdev keeps /proc, /sys, /dev, /run, /tmp and the mounted /newroot
-    out; the kernel copy under /opt/lit is not part of the early image.
-    """
+    """Pack the installed rootfs into the initramfs this disk will boot."""
+    global LAST_STAGE
+    LAST_STAGE = "boot-initramfs"
     find = subprocess.Popen(
         ["find", ".", "-xdev",
          "(", "-path", "./opt/lit/vmlinuz-*", "-o",
-         "-path", "./opt/lit/" + RAW_NAME, ")",
+         "-path", "./opt/lit/" + RAW_NAME, "-o",
+         "-path", "./opt/lit/guest.img", ")",
          "-prune", "-o", "-print0"],
         cwd="/", stdout=subprocess.PIPE)
     cpio = subprocess.Popen(
-        ["cpio", "--null", "-o", "-H", "newc"],
+        ["cpio", "--null", "-o", "-H", "newc", "--owner=0:0"],
         cwd="/", stdin=find.stdout, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL)
     find.stdout.close()
@@ -228,50 +523,46 @@ def make_boot_initramfs(out):
         % (out, os.path.getsize(out) >> 20))
 
 
-def make_virtual_disk():
-    """The one writable virtual device: a raw ext4 file, no qcow2 layer.
-
-    Sparse, and sized to the installed root: 256G on a full machine,
-    less on a small test disk.  QEMU attaches it with format=raw; the
-    block layer writes the file directly.
-    """
-    var = NEWROOT + "/var/lit"
-    os.makedirs(var, exist_ok=True)
-    raw = var + "/" + RAW_NAME
-    st = os.statvfs(NEWROOT)
-    total = st.f_frsize * st.f_blocks
-    want = min(RAW_MAX, max(1 << 30, total // 3))
-    with open(raw, "wb") as fh:
-        fh.truncate(want)
-    sh(["mkfs.ext4", "-F", "-q", "-m", "0", "-L", "LITFS9", raw])
-    on_disk = subprocess.check_output(["du", "-h", raw],
-                                      text=True).split()[0]
-    say("virtual disk: %s (%d GiB raw, %s on disk)" % (raw, want >> 30,
-                                                       on_disk))
+def prepare_guest(p3):
+    say("guest disk: %s (raw whole disk; QEMU gets only this partition)" % p3)
 
 
 def write_grub_cfg(fs_uuid, part_uuid):
+    global LAST_STAGE
+    LAST_STAGE = "grub.cfg"
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
-    text = (
-        "set default=0\n"
-        "set timeout=3\n"
-        "menuentry 'Run LIT' {\n"
+    common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
+              "init=/init" % part_uuid)
+    entries = [
+        "menuentry 'Run LIT' --class linux {\n"
         "    insmod part_gpt\n"
         "    insmod ext2\n"
         "    search --no-floppy --fs-uuid --set=root %s\n"
-        "    linux /boot/vmlinuz-%s root=PARTUUID=%s ro "
-        "console=tty0 loglevel=7 sysrq=0 init=/init\n"
+        "    linux /boot/vmlinuz-%s %s lit.guest.run=1\n"
         "    initrd /boot/linuxlit-%s.img\n"
-        "}\n" % (fs_uuid, KVER, part_uuid, KVER))
+        "}\n" % (fs_uuid, KVER, common, KVER)
+    ]
+    if os.path.exists(NEWROOT + GUEST_IMAGE):
+        entries.append(
+            "menuentry 'Install guest OS in QEMU' --class linux {\n"
+            "    insmod part_gpt\n"
+            "    insmod ext2\n"
+            "    search --no-floppy --fs-uuid --set=root %s\n"
+            "    linux /boot/vmlinuz-%s %s lit.guest.install=1 "
+            "lit.guest.image=%s\n"
+            "    initrd /boot/linuxlit-%s.img\n"
+            "}\n" % (fs_uuid, KVER, common, GUEST_IMAGE, KVER))
+    text = ("set default=0\nset timeout=3\nset timeout_style=menu\n\n"
+            + "\n".join(entries))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
     os.chmod(path, 0o644)
-    say("grub.cfg: %s (one entry: Run LIT)" % path)
+    say("grub.cfg: %s (%d entries)" % (path, len(entries)))
 
 
 def install_grub():
-    env = dict(os.environ, PATH="/usr/sbin:/usr/bin:/sbin:/bin")
+    env = dict(os.environ, PATH=TOOL_PATH)
     sh(["grub2-install", "--target=x86_64-efi",
         "--efi-directory=" + ESP,
         "--boot-directory=" + NEWROOT + "/boot",
@@ -287,6 +578,22 @@ def add_efi_entry(dev):
          "-l", r"\EFI\BOOT\BOOTX64.EFI"], check=False)
 
 
+def prompt_remove_usb(info):
+    if karg("lit.test") == "1":
+        say("lit.test=1: skipping the removal gate")
+        return True
+    if karg("lit.no_reboot") == "1":
+        say("installed; power off and remove the install medium")
+        return False
+    say("The install medium must not boot again before the internal disk.")
+    say("Remove the USB/ISO now, then press Enter to reboot.")
+    try:
+        input("Remove the medium, press Enter to reboot: ")
+    except EOFError:
+        time.sleep(5)
+    return True
+
+
 def reboot():
     os.sync()
     say("reboot into Linux LIT")
@@ -295,41 +602,40 @@ def reboot():
         time.sleep(3600)
 
 
-def run(dev):
-    say("Linux LIT installer")
-    if not dev or not dev.startswith("/dev/"):
-        raise ValueError("lit.install= must be a whole-disk /dev path")
-    if not wait_node(dev):
-        raise FileNotFoundError("target disk never appeared: %s" % dev)
-    st = os.stat(dev)
-    if not stat.S_ISBLK(st.st_mode):
-        raise ValueError("%s is not a block device" % dev)
-    name = os.path.basename(dev)
-    if os.path.exists("/sys/class/block/%s/partition" % name):
-        raise ValueError("%s is a partition; give the whole disk" % dev)
-    if not confirm(dev):
-        say("aborted; the disk was not touched")
-        return False
-
-    p1, p2 = make_partitions(dev)
-    make_filesystems(p1, p2)
-    mount_target(p1, p2)
+def run(spec):
+    global LAST_STAGE, TOUCHED
+    LAST_STAGE = "select"
+    TOUCHED = False
     try:
-        copy_rootfs()
-        install_kernel()
-        make_boot_initramfs(NEWROOT + "/boot/linuxlit-" + KVER + ".img")
-        make_virtual_disk()
-        fs_uuid = fsuuid(p2)
-        part_uuid = partuuid(p2) or ""
-        if not part_uuid:
-            raise RuntimeError("no PARTUUID for %s" % p2)
-        install_grub()
-        write_grub_cfg(fs_uuid, part_uuid)
-        add_efi_entry(dev)
-        os.sync()
-    finally:
-        unmount(ESP)
-        unmount(NEWROOT)
-    say("installed: %s is LIT only (Run LIT)" % dev)
-    reboot()
-    return True
+        info = choose_target(spec or "auto")
+        if not confirm(info):
+            say("aborted; the disk was not touched")
+            return False
+        p1, p2, p3, root_uuid = make_partitions(info["path"])
+        make_filesystems(p1, p2, p3)
+        mount_target(p1, p2)
+        try:
+            copy_rootfs()
+            install_kernel()
+            make_boot_initramfs(NEWROOT + "/boot/linuxlit-" + KVER + ".img")
+            prepare_guest(p3)
+            fs_uuid = fsuuid(p2)
+            install_grub()
+            write_grub_cfg(fs_uuid, root_uuid)
+            add_efi_entry(info["path"])
+            os.sync()
+        finally:
+            unmount(ESP)
+            unmount(NEWROOT)
+        if prompt_remove_usb(info):
+            reboot()
+        return True
+    except Exception:
+        if TOUCHED:
+            say("install failed at stage %s; the disk is PARTIALLY WRITTEN"
+                % LAST_STAGE)
+            say("keep the install USB: it is the recovery medium")
+        else:
+            say("install failed at stage %s; the disk was not touched"
+                % LAST_STAGE)
+        raise

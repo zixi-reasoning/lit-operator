@@ -196,26 +196,55 @@ def program(obj, ticks=1):
     return _feed(image, mappings, source, ticks)
 
 
-def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False):
-    """Feed the frozen guest space (RAM + ROM + lit device) read-only.
+def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False,
+               expose=False, in_place=False):
+    """Feed the frozen guest space.
 
-    The guest RAM is one shared-memory mapping; the BIOS/ROM and the
-    64 KiB lit operator root device (address LIT_OP_BASE) are appended
-    into the same compact LIT space (the physical mappings are recorded
-    on the result).  One ring machine spans the whole knot.  The guest
-    space is frozen: all physical/virtual device mappings are read-only.
-    lit itself is the operator device on the ABI physical side of the
-    guest hub; nothing writes its window.  The only writable virtual
-    device is LITFS9.img, a raw ext4 file attached to QEMU with
-    format=raw; its writes go through QEMU's block layer, never a
-    whole-space rewrite.
-    ``write_back`` defaults False and is not used by the boot nanny.
+    ``in_place=True`` is the first-principles path: the guest RAM mapping
+    is the state, and `ring_tick` walks it backwards in place.  The result
+    stays in the guest RAM; there is no compact copy and no ROM/operator
+    window, so a guest of G bytes costs G (not 2G).  Root exposure is the
+    P2 read-only SATA disk, not a copied window.
+
+    Without ``in_place`` the RAM + BIOS/ROM (+ optional operator window)
+    are flattened into one compact uint64 array; ``expose`` gates the
+    operator window.  The ring is forward and in place either way.
 
     For a strict-less knot the discrete lattice well-ordering gives
     |D| < 65 (64 bit positions + the final halt tick; +1 worst case).
     The ring used here is a rotation, not a strict-less knot, so its d can
     stay constant; the bound is not claimed for this placeholder.
     """
+    if in_place:
+        fd = os.open(ram_path, os.O_RDWR)
+        try:
+            ram_size = os.fstat(fd).st_size
+            if ram_size < WORD or ram_size % WORD:
+                raise ValueError("guest RAM must be whole 64-bit words")
+            mm = mmap.mmap(fd, ram_size, access=mmap.ACCESS_WRITE)
+            view = memoryview(mm)
+            try:
+                distances = []
+                for _ in range(ticks):
+                    d = ring_tick(view, L=64, wrap=True)
+                    distances.append(d)
+                    if d == 0:
+                        break
+                mm.flush()
+            finally:
+                view.release()
+                mm.close()
+        finally:
+            os.close(fd)
+        clock = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        mappings = (
+            Mapping(0, ram_size, "rw-", 0, ram_path, "guest"),
+            Mapping(0, 0, "r", 0, "CLOCK_MONOTONIC=%d" % clock, "clock"),
+        )
+        return IngestResult((), (), distances, ticks, L=64,
+                            mappings=mappings, source="guest:" + ram_path,
+                            total_words=ram_size // WORD)
+
     bios = "/usr/share/seabios/bios-256k.bin"
     fd = os.open(ram_path, os.O_RDWR if write_back else os.O_RDONLY)
     try:
@@ -231,17 +260,19 @@ def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False):
         acc = mmap.ACCESS_WRITE if write_back else mmap.ACCESS_READ
         mm = mmap.mmap(fd, ram_size, access=acc)
         try:
-            # space is the compact ABI image: RAM, BIOS/ROM, then the lit
-            # operator device.  The ring graph is forward (slot i reads
-            # slot i-1), so the tick is an in-place backward walk over
-            # this very image: one uint64 array, no snapshot copy and no
-            # src/gain/weight tables.  A guest of G bytes costs G.
-            n = (ram_size + len(rom) + LIT_OP_SIZE) // WORD
-            op = lit_operator_window(n)
+            # space is the compact ABI image: RAM, BIOS/ROM, then the
+            # optional lit operator device.  The ring graph is forward
+            # (slot i reads slot i-1), so the tick is an in-place backward
+            # walk over this very image: one uint64 array, no snapshot
+            # copy and no src/gain/weight tables.  A guest of G bytes
+            # costs G plus the operator window only when exposed.
+            op_size = LIT_OP_SIZE if expose else 0
+            n = (ram_size + len(rom) + op_size) // WORD
             space = bytearray(n * WORD)
             space[:ram_size] = mm
             space[ram_size:ram_size + len(rom)] = rom
-            space[ram_size + len(rom):] = op
+            if expose:
+                space[ram_size + len(rom):] = lit_operator_window(n)
             view = memoryview(space)
             distances = []
             for _ in range(ticks):
@@ -264,11 +295,14 @@ def feed_guest(ram_path="/dev/shm/lit-guest", ticks=1, write_back=False):
     if rom:
         mappings += (Mapping(0x100000000 - len(rom), 0x100000000, "r-x",
                              0, bios, "rom"),)
+    if expose:
+        mappings += (
+            # lit as an operator device on the ABI physical side of the
+            # guest hub; its bytes sit in the compact space after RAM+ROM.
+            Mapping(LIT_OP_BASE, LIT_OP_BASE + LIT_OP_SIZE, "rw-",
+                    ram_size + len(rom), "lit-operator", "device"),
+        )
     mappings += (
-        # lit as an operator device on the ABI physical side of the
-        # guest hub; its bytes sit in the compact space after RAM+ROM.
-        Mapping(LIT_OP_BASE, LIT_OP_BASE + LIT_OP_SIZE, "rw-",
-                ram_size + len(rom), "lit-operator", "device"),
         Mapping(0, 0, "r", 0, "CLOCK_MONOTONIC=%d" % clock, "clock"),
     )
     return IngestResult((), (), distances, ticks, L=64, mappings=mappings,

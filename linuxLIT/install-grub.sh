@@ -1,38 +1,38 @@
 #!/bin/sh
-# Put the Linux LIT installer on this machine's GRUB menu.
+# DEV-ONLY: put the LIT installer on this machine's GRUB menu.
 #
-#   Install LIT (erase this disk)
-#
-# Reboot, pick that entry, and type ERASE at the prompt.  The installer
-# runs from RAM, partitions the whole disk (this Fedora included),
-# copies the LIT rootfs, installs GRUB with a single 'Run LIT' entry and
-# reboots.  The installed disk has no second system.
-#
-# The entry stays out of the default path: the stock GRUB default keeps
-# booting this Fedora until the installer has actually run.
+# The product path is the self-contained system disk:
+#   ./linuxLIT/mkiso.sh    -> dd to USB -> install
+#   ./linuxLIT/mkdisk.sh   -> dd a ready P1/P2/P3 image to USB
+# This script edits the running distro's GRUB and is only for the chroot
+# development loop.  It is guarded by LIT_DEV=1 and uses the upstream
+# kernel built by build.sh, never the distro kernel.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$here/.." && pwd)
-kver=${KVER:-$(uname -r)}
+work=${LINUXLIT_DIR:-"$root/.linuxLIT"}
+kver=$(cat "$root/build/kver" 2>/dev/null || true)
 img=${IMG:-"$root/build/linuxlit-install-$kver.img"}
-kernel=/boot/vmlinuz-$kver
+kernel="$work/rootfs/opt/lit/vmlinuz-$kver"
+install_spec=${LIT_INSTALL:-auto}
 stamp=$(date +%Y%m%d-%H%M%S)
 
+[ "${LIT_DEV:-0}" = 1 ] || {
+    printf 'linuxLIT: dev-only; use linuxLIT/mkiso.sh + USB or mkdisk.sh\n' >&2
+    printf 'linuxLIT: set LIT_DEV=1 only for the chroot development loop\n' >&2
+    exit 1
+}
 [ "$(id -u)" -eq 0 ] || {
-    printf 'linuxLIT: run as root: sudo %s\n' "$0" >&2
+    printf 'linuxLIT: run as root: sudo LIT_DEV=1 %s\n' "$0" >&2
     exit 1
 }
-[ -f "$img" ] || {
-    printf 'linuxLIT: missing %s; run %s/build.sh\n' "$img" "$here" >&2
-    exit 1
-}
-[ -f "$kernel" ] || {
-    printf 'linuxLIT: missing %s\n' "$kernel" >&2
+[ -n "$kver" ] && [ -f "$kernel" ] && [ -f "$img" ] || {
+    printf 'linuxLIT: run %s/build.sh first (upstream kernel + initramfs)\n' "$here" >&2
     exit 1
 }
 
-# The disk that holds this Fedora: the whole device under /.
+# The disk that holds this distro: the whole device under /.
 src=$(findmnt -no SOURCE / 2>/dev/null || true)
 [ -n "$src" ] || {
     printf 'linuxLIT: cannot find the root device\n' >&2
@@ -48,6 +48,7 @@ disk=/dev/$parent
     exit 1
 }
 
+install -m 0644 "$kernel" "/boot/linuxlit-vmlinuz-$kver"
 install -m 0644 "$img" "/boot/linuxlit-install-$kver.img"
 cp -a /boot/grub2/grub.cfg "/boot/grub2/grub.cfg.linuxlit-backup-$stamp"
 
@@ -59,16 +60,13 @@ if [ -f /etc/grub.d/40_lit_soc ]; then
 fi
 rm -f "/boot/lit-runtime-$kver.img"
 
-# One menu entry, no submenu, no theme: the installer image is the whole
-# payload; everything else (layout, rootfs, GRUB on the disk) is written
-# by install.py when the entry is chosen.
 tmp=$(mktemp)
 {
     printf '#!/bin/sh\nexec tail -n +3 "$0"\n'
     cat <<EOF
 menuentry 'Install LIT (erase this disk)' --class linux {
     search --no-floppy --file --set=root /boot/linuxlit-install-$kver.img
-    linux /boot/vmlinuz-$kver console=tty0 loglevel=7 sysrq=0 rdinit=/init lit.install=$disk
+    linux /boot/linuxlit-vmlinuz-$kver console=tty0 loglevel=7 sysrq=0 rdinit=/init lit.install=$install_spec
     initrd /boot/linuxlit-install-$kver.img
 }
 EOF
@@ -87,6 +85,7 @@ if ! grub2-script-check /boot/grub2/grub.cfg; then
     exit 1
 fi
 
-printf 'linuxLIT: installer entry installed in GRUB\n'
-printf '  disk to be rewritten: %s\n' "$disk"
-printf '  reboot, pick "Install LIT (erase this disk)", type ERASE\n'
+printf 'linuxLIT: DEV installer entry installed in GRUB\n'
+printf '  kernel: %s (upstream)\n' "$kernel"
+printf '  host disk: %s; install spec: %s\n' "$disk" "$install_spec"
+printf '  product path: mkiso.sh + USB or mkdisk.sh\n'
