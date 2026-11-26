@@ -118,6 +118,17 @@ copy_tool() {
 
 copy_runtime_deps "$py"
 
+# glibc iconv needs its gconv modules: QEMU's curses backend converts the
+# VGA font from CP437 and fails ("Could not convert font glyphs") when the
+# modules are missing.  They are not shared libraries, so ldd never sees
+# them.
+for d in /usr/lib/x86_64-linux-gnu/gconv /usr/lib/gconv /usr/lib64/gconv; do
+    [ -d "$d" ] || continue
+    rm -rf "$rootfs$d"
+    mkdir -p "$(dirname "$rootfs$d")"
+    cp -a "$d" "$rootfs$d"
+done
+
 # A few files a userspace expects to exist.
 mkdir -p "$rootfs/etc" "$rootfs/tmp" "$rootfs/proc" "$rootfs/dev" \
     "$rootfs/root" "$rootfs/sys" "$rootfs/run" "$rootfs/var" \
