@@ -969,6 +969,10 @@ def lock_console():
 
 def main():
     os.environ["TERM"] = "linux"
+    # QEMU's curses backend converts the VGA font from CP437 through the
+    # locale charset; the C locale cannot, and QEMU exits rc=1 in a loop.
+    os.environ["LANG"] = "C.UTF-8"
+    os.environ["LC_ALL"] = "C.UTF-8"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
     os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
     mount(None, "/proc", "proc")
