@@ -128,7 +128,7 @@ done
 zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
     grep -E '(^|/)(init|install\.py|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
         >/dev/null || die "install initramfs is missing a required file"
-sha256sum "$out" >"$out.sha256"
+(cd "$outdir" && sha256sum "$(basename "$out")") >"$out.sha256"
 
 say "two-idiots ISO: $out ($(du -h "$out" | cut -f1))"
 say "sha256: $(cut -d' ' -f1 "$out.sha256")"
