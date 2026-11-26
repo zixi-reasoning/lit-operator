@@ -156,10 +156,10 @@ def qemu_base_args(mode):
     if mode == "feed":
         args.append("-S")
     elif mode in ("install", "guest"):
-        # Both the installer and the running guest need a screen and a
-        # keyboard: the monitor is the guest's text screen (curses).
-        args += ["-display", "curses", "-device", "VGA",
-                 "-serial", "file:" + GUEST_SERIAL]
+        # The guest lives on the serial console: no display backend, no
+        # curses, no framebuffer.  The guest kernel must use console=
+        # ttyS0 (the Alpine installer accepts it at its boot prompt).
+        args += ["-display", "none", "-serial", "stdio"]
     else:
         args += ["-serial", "stdio"]
     return args
