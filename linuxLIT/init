@@ -499,6 +499,26 @@ def write_raw(image, dev):
         os.fsync(dst.fileno())
 
 
+def _check_block_wiring(args):
+    """Every -device ...,drive=X must have a matching -drive ...,id=X."""
+    ids = set()
+    for i, arg in enumerate(args):
+        if arg == "-drive":
+            for part in args[i + 1].split(","):
+                if part.startswith("id="):
+                    ids.add(part[3:])
+    for i, arg in enumerate(args):
+        if arg == "-device":
+            spec = args[i + 1]
+            for part in spec.split(","):
+                if part.startswith("drive="):
+                    ref = part[6:]
+                    if ref not in ids:
+                        raise ValueError(
+                            "device %r references missing drive id %r"
+                            % (spec, ref))
+
+
 def qemu_args(guest, litroot, expose, mode, image):
     args = qemu_base_args(mode)
     args += ["-device", "ich9-ahci,id=ahci"]
@@ -528,6 +548,7 @@ def qemu_args(guest, litroot, expose, mode, image):
     else:
         args += ["-boot", "order=c"]
     args += vfio_qemu_args()     # the real APU/GPU/NIC/USB, passed as-is
+    _check_block_wiring(args)
     return args
 
 LIBC = ctypes.CDLL("libc.so.6", use_errno=True)
