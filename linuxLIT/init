@@ -29,17 +29,13 @@ The installed disk has three territories:
 QEMU gets LITGUEST as an AHCI/SATA whole disk; it never sees p1/p2.  The
 root-exposure file (default off) additionally attaches LITROOT read-only
 as a second SATA disk and appends the lit-operator window to the feed.
-The guest runs on KVM with -cpu host and all logical CPUs when /dev/kvm
-is present (TCG -cpu max otherwise); the LIT feed mode pauses QEMU with -S
-and ticks the guest RAM mapping in place (lit.feed.compact=1 keeps the old
-RAM+BIOS/ROM+operator compact window).
-
-On guest run the nanny scans every PCI endpoint, keeps the disk
-controller's IOMMU group on the host and binds the rest to vfio-pci, so
-QEMU hands the guest the real APU/GPU/NIC/USB as-is
-(-device vfio-pci,host=...).  The disk stays the one seam: LITGUEST is
-the only whole disk QEMU sees.  Feed mode keeps the devices on the host
-(the htop panel owns the console); lit.devices=host opts out.
+The guest is fully emulated, always: TCG -cpu max, QEMU's own models for
+every device, and the guest + installer on the serial console (-display
+none -serial stdio).  There is no VFIO, no physical device, no IOMMU
+group.  The disk is the one seam: LITGUEST is the only whole disk QEMU
+sees.  The LIT feed mode (a diagnostic; the product menus carry no feed
+entry) pauses QEMU with -S and ticks the guest RAM mapping in place
+(lit.feed.compact=1 keeps the old RAM+BIOS/ROM+operator compact window).
 
 The kernel is the first idiot's end: upstream Linux built by build.sh
 (latest stable or Linus's master, or ``KERNEL_SRC``), not a distro
@@ -547,7 +543,6 @@ def qemu_args(guest, litroot, expose, mode, image):
             args += ["-boot", "order=c"]
     else:
         args += ["-boot", "order=c"]
-    args += vfio_qemu_args()     # the real APU/GPU/NIC/USB, passed as-is
     _check_block_wiring(args)
     return args
 
@@ -1055,14 +1050,11 @@ def main():
              "yes" if litroot else "no", image or "none", mode), flush=True)
     print("lattice: |D| < %d for a strict-less knot; the ring placeholder "
           "is a rotation, not that knot" % LATTICE_HALT_TICKS, flush=True)
-    vfio_bind_all(mode, guest)
+    # Fully emulated, always: no VFIO, no physical devices, no IOMMU
+    # groups.  QEMU is the cyber hub LIT carries; every device inside it
+    # is QEMU's own model.
     seal_dev_ok = seal_dev(guest, litroot)
-    if seal_dev_ok:
-        vfio_nodes()
-    extra = 0
-    if VFIO_BDFS:
-        extra = (1 << CAP_SYS_RAWIO) | (1 << CAP_SYS_ADMIN)
-    caps_ok = drop_caps(extra)
+    caps_ok = drop_caps()
     if not (seal_dev_ok and caps_ok):
         print("lit: isolation incomplete; qemu is NOT started", flush=True)
         while True:

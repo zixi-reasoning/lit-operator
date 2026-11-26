@@ -98,22 +98,22 @@ build host's distro supplies the toolchain only.  `build.sh` writes the
 upstream version to `build/kver`; `mkiso.sh`/`mkdisk.sh`/`stub.sh` use it.
 
 The rootfs is the minimal LIT userland: Miniconda CPython, QEMU, the lit
-extension; no busybox, no distribution, no init system.  The guest runs on
-KVM with `-cpu host` and all logical CPUs when `/dev/kvm` exists (TCG
-`-cpu max` otherwise); the whole physical CPU feature set is passed
-through, not a cut-down model.  `Run LIT` defaults to guest run.
-`lit.feed=1` is the LIT feed mode: QEMU is paused with `-S` and
-`feed_guest` ticks the guest RAM mapping in place — the state stays in
-memory, a guest of G bytes costs G, not 2G; `d` is the strict-less
-Hamming.  `lit.feed.compact=1` keeps the old RAM+BIOS/ROM+operator
-compact window for comparison.  Root exposure is the P2 read-only SATA
-disk, not a copied window.
+extension; no busybox, no distribution, no init system.  The guest runs
+fully emulated: TCG `-cpu max` on the serial console (`-display none
+-serial stdio`), never KVM and never a physical device.  `Run LIT`
+defaults to guest run.  `lit.feed=1` remains the LIT-only diagnostic:
+QEMU is paused with `-S` and `feed_guest` ticks the guest RAM mapping in
+place — the state stays in memory, a guest of G bytes costs G, not 2G;
+`d` is the strict-less Hamming.  `lit.feed.compact=1` keeps the old
+RAM+BIOS/ROM+operator compact window for comparison.  Root exposure is
+the P2 read-only SATA disk, not a copied window.  The product menus
+carry no feed entry.
 
-`Run LIT (feed)` passes `lit.feed.panel=1`; `init` runs `htop` (or `top`)
-as a console child while the feed runs, and `lit.htop(fn)` runs the
-operator under the same tool.  There is no custom Python UI: Python is
-the dumb execution port, htop is the screen.  There is no guest instruction decoding, no AST classifier, and
-no second compute engine.
+The feed diagnostic can pass `lit.feed.panel=1`; `init` runs `htop` (or
+`top`) as a console child while the feed runs, and `lit.htop(fn)` runs
+the operator under the same tool.  There is no custom Python UI: Python
+is the dumb execution port, htop is the screen.  There is no guest
+instruction decoding, no AST classifier, and no second compute engine.
 
 The ring is forward and in place: one uint64 array, `next[i] = V[i-1]`,
 `d = Σ popcount(old & ~next)` — the binary strict less, never `<=`.  The
@@ -184,8 +184,8 @@ the machine is the C extension.  Stages:
 - **early**: `root=PARTUUID=...` -> mount LITROOT, move the pseudo
   filesystems, pivot_root (chroot fallback), exec the installed `/init`.
 - **system**: mount efivarfs, find LITGUEST/LITROOT, seal `/dev` to
-  `/dev/litguest` (+ `/dev/litroot` only when exposed) and `/dev/kvm`,
-  then run the guest (KVM/AHCI) or the explicit feed.
+  `/dev/litguest` (+ `/dev/litroot` only when exposed), then run the
+  guest (TCG/AHCI) or the explicit feed.
 
 Boot input is not read by PID 1: signals are ignored, QEMU runs in its
 own session, `sysrq=0`.  A key at boot cannot leave the nanny.
@@ -222,7 +222,7 @@ extension, not a distribution.
 | `lit/program.py` | ELF / live-PID debug feed; `feed_guest` ticks the guest RAM in place (compact window optional), `expose` gates the compact operator window |
 | `lit/operator`/`lit` | the one universal entry: callable/code/bytes/ELF/PID; `ticks=0` walks at most L+1 (17 bytecode, 65 whole) and halts at d=0 |
 | `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
-| `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny; KVM/AHCI, root exposure, guest run/feed |
+| `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny; TCG/AHCI, root exposure, guest run/feed |
 | `linuxLIT/install.py` | P1/P2/P3 installer: P3 raw LITGUEST, auto disk selection, ERASE, GRUB, EFI |
 | `linuxLIT/build.sh` | upstream Linux source + rootfs + install initramfs; writes `build/kver` |
 | `linuxLIT/kernel.config` | minimal upstream kernel fragment |
@@ -269,7 +269,8 @@ extension, not a distribution.
   `d = Σ popcount(V[i] & ~next[i])` — the binary strict less, never
   `<=`. No snapshot array and no src/gain/weight tables on this path.
   Guest RAM is `MemTotal - 3 GiB` (`lit.guest=NG` overrides). Guest run
-  uses KVM `-cpu host` and all logical CPUs; feed is `lit.feed=1`.
+  is fully emulated (TCG `-cpu max`, serial console); feed is
+  `lit.feed=1`.
 - Storage: exactly one writable guest device, the raw LITGUEST partition
   (`/dev/litguest`), attached to QEMU as a whole AHCI/SATA disk; no
   qcow2, no host filesystem bind, no LITFS9.img. In feed mode the
@@ -290,38 +291,24 @@ extension, not a distribution.
   + the final halt tick; +1 worst). The ring placeholder is a rotation,
   not a strict-less knot, so its d can stay constant; do not claim the
   bound for the ring.
-- QEMU is the guest's machine: KVM `-cpu host`/all logical CPUs when
-  `/dev/kvm` exists, TCG `-cpu max` otherwise. The feed mode (`-S`) is
-  the LIT-only path; the default `Run LIT` runs the guest. In the safe
-  default the host keeps the display: `console=tty0` + efifb at 8x8
-  font, and QEMU renders the guest's text screen with
-  `-display curses -device VGA` (the keyboard goes to the guest). With
-  `lit.devices=all` the display group is passed instead: `x-vga=on`,
-  `-display none`, and the host goes serial (`console=ttyS0`,
-  `video=efifb:off`) so it never holds the GPU's display engine. No
-  second compute engine, no guest instruction decoder.
-- Physical devices: guest run passes the real machine. `/init` scans
-  every PCI endpoint, keeps the disk controller's IOMMU group on the
-  host and binds the rest to `vfio-pci`; QEMU attaches them as-is
-  (`-device vfio-pci,host=...`), so the guest sees the real APU/GPU/NIC/
-  USB, never models. The default is `lit.devices=safe`: every whole
-  group that can be passed goes to the guest, but the display group
-  stays on the host (an iGPU has no usable FLR and QEMU can stall in its
-  reset). `lit.devices=all` opts into the display group too;
-  `lit.devices=host` disables passthrough. The disk
-  is the one seam: LITGUEST is the only
-  whole disk QEMU sees; P1/P2 are never attached. The installed kernel
-  line carries `amd_iommu=on intel_iommu=on iommu=pt`. Feed mode keeps
-  the devices on the host (the htop panel owns the console);
-  `lit.devices=host` opts out.
-- The installed GRUB has `Run LIT` (default 0), `Run LIT (feed,
-  diagnostic)`, and, when `/opt/lit/guest.img` exists, `Install guest OS
-  in QEMU`. The ISO has install + live + feed entries; the current
-  distro's GRUB only carries the dev-only install entry.
+- QEMU is the guest's machine, fully emulated: TCG `-cpu max` only (no
+  KVM, no CPU passthrough), and the guest + its installer run on the
+  serial console (`-display none -serial stdio`; the guest kernel uses
+  console=ttyS0). The product menu has no feed entry. No second compute
+  engine, no guest instruction decoder.
+- Fully emulated, always: no VFIO, no physical devices, no IOMMU
+  groups. QEMU is the cyber hub that LIT carries; every device inside it
+  is QEMU's own model. The disk is the one seam: LITGUEST is the only
+  whole disk QEMU sees; P1/P2 are never attached.
+- The installed GRUB has `Run LIT` (default 0) and, when
+  `/opt/lit/guest.img` exists, `Install guest OS in QEMU`. The ISO has
+  install + live entries; the current distro's GRUB only carries the
+  dev-only install entry.
 - The kernel is upstream Linux (`KERNEL_REF=stable|master`, or
   `KERNEL_SRC`), built by `build.sh`; no distro kernel/config is copied.
-- Diagnostics use the system tool: `Run LIT (feed)` calls htop/top
-  directly; no stdlib panel, no psutil, no extra daemon.
+- Diagnostics use the system tool: the feed diagnostic calls htop/top
+  directly; no stdlib panel, no psutil, no extra daemon.  The product
+  menus carry no feed entry.
 - The operator is the one interface: `lit.operator` (and `lit /path`)
   accepts callable/code/bytes/ELF/PID; `ticks=0` is the strict-less
   bound (≤17 bytecode, ≤65 whole program) and the machine halts at d=0.
@@ -333,10 +320,10 @@ extension, not a distribution.
   Guest size follows `MemTotal`; the extension is built with
   `-march=native` on the target (cross-build with `LIT_MARCH=x86-64-v2`
   for the SSE4.2 floor or `x86-64-v3` for AVX2); the installer QEMU
-  memory follows the host, not a hardcoded server. The kernel config
-  carries both `KVM_AMD` and `KVM_INTEL`. 64x64/per-core/register
-  scheduling is later constrained optimization, not a new mathematical
-  core.
+  memory follows the host, not a hardcoded server. The guest is fully
+  emulated, so no KVM, VFIO or IOMMU group is required. 64x64/per-core/
+  register scheduling is later constrained optimization, not a new
+  mathematical core.
 - No frame-evaluation takeover: CPython frame evaluation is the host's
   internal scheduling; lit is the final execution ABI. Do not install
   `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not

@@ -275,17 +275,17 @@ P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AH
 
 构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品仍然是 upstream Linux + Miniconda + QEMU + LIT；容器里的 Debian 不会被复制进产品。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。64G U 盘的系统盘大小由 `--system-size` 或闪存盘自动决定。
 
-物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘；CPU 用 KVM `-cpu host` 和全部逻辑核，把整个物理 CPU 特征集交给 guest（无 KVM 时才退回 TCG `-cpu max`）。物理设备走 VFIO 直通：`/init` 扫描全部 PCI endpoint，把磁盘控制器的 IOMMU group 留在宿主，其余绑到 `vfio-pci` 原样交给 QEMU（真 APU/GPU/NIC/USB，不是模型）；唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。feed 模式设备留在宿主（htop 面板要控制台），`lit.devices=host` 可关。不做 9p/virtiofs 文件共享，不用阉割 CPU，不做第二套计算引擎。
+物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘。guest 始终全模拟：TCG `-cpu max`，每个设备都是 QEMU 自己的模型，guest 和安装器都走串口控制台（`-display none -serial stdio`）；没有 VFIO、没有物理设备直通、没有 IOMMU group。唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。feed 是诊断路径，产品菜单不含 feed 项。不做 9p/virtiofs 文件共享，不做第二套计算引擎。
 
 内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面只有一个 ABI 用户态 `/init` + `/lit`，负责把 LIT 这个赛博字节码大怪物跑起来，QEMU 只是 guest 的机器。不接不必要的外设，不复制发行版包装；guest 的 Arch/Alpine 与宿主无关，P3 是 OS-agnostic 的整盘。`stub.sh` 可以把整条苹果流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 64G U 盘，R9 上量 ns。
 
 ### CPU-first 与教育民主化
 
-LIT 的默认部署是用户现有 CPU + 内存：不要求 CUDA/GPU/远程，i3 也应能跑出效果。第一台硬件门禁是 i3 级别机器，不是 R9。能在 CPU 上跑就绝不上 GPU；用现有内存玩现有规模。guest 大小跟随 `MemTotal`，扩展用 `-march=native` 在目标机上构建；跨机时显式 `LIT_MARCH=x86-64-v2`（SSE4.2 下限）或 `x86-64-v3`（AVX2）。安装器 QEMU 内存跟随宿主而不是硬编码服务器规格。内核 config 同时带 `KVM_AMD` 和 `KVM_INTEL`。64×64 算子、每核一个算子、还是下到寄存器调度，是后续的工程优化（整数/线性规划/约束回归），不是新的数学核心。数学武器已经存在：VF 整数格迭代 + 状态空间迭代；产品要做的是把它变成人人可用的教育工具。
+LIT 的默认部署是用户现有 CPU + 内存：不要求 CUDA/GPU/远程，i3 也应能跑出效果。第一台硬件门禁是 i3 级别机器，不是 R9。能在 CPU 上跑就绝不上 GPU；用现有内存玩现有规模。guest 大小跟随 `MemTotal`，扩展用 `-march=native` 在目标机上构建；跨机时显式 `LIT_MARCH=x86-64-v2`（SSE4.2 下限）或 `x86-64-v3`（AVX2）。安装器 QEMU 内存跟随宿主而不是硬编码服务器规格。guest 全模拟，不需要 KVM/VFIO/IOMMU。64×64 算子、每核一个算子、还是下到寄存器调度，是后续的工程优化（整数/线性规划/约束回归），不是新的数学核心。数学武器已经存在：VF 整数格迭代 + 状态空间迭代；产品要做的是把它变成人人可用的教育工具。
 
 内存路径也按第一性原理：guest RAM 就是状态，`ring_tick` 直接在其 mmap 上倒序原地走，结果留在内存，成本 G 而不是 2G；`lit.feed.compact=1` 只是保留旧的 RAM+BIOS/ROM+operator 平铺窗口做对比。未来把乘+popcount 放进内存 bank/近内存（PIM/SRAM CIM）时，VF 和 strict-less 语义不变，CPU 只发 tick、收 `d`。
 
-测试面板也不自己画：`Run LIT (feed)` 的 `lit.feed.panel=1` 让 PID 1 直接拉起 htop/top。`lit` 的通用入口是 `lit.operator`（callable/code/bytes/ELF/PID）；`lit /usr/bin/htop` 把 htop 当数据喂给算子，最多走 L+1 步（16 位字节码 17 步，64 位整程序 65 步）就在 d=0 停机。没有 per-program 接口，没有额外 UI 代码，没有额外依赖。
+测试面板也不自己画：feed 诊断（产品菜单不含 feed 项）的 `lit.feed.panel=1` 让 PID 1 直接拉起 htop/top。`lit` 的通用入口是 `lit.operator`（callable/code/bytes/ELF/PID）；`lit /usr/bin/htop` 把 htop 当数据喂给算子，最多走 L+1 步（16 位字节码 17 步，64 位整程序 65 步）就在 d=0 停机。没有 per-program 接口，没有额外 UI 代码，没有额外依赖。
 
 ### 计算加速服务
 
