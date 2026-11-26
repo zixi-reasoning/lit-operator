@@ -517,7 +517,8 @@ def qemu_args(guest, litroot, expose, mode, image):
     if mode == "install" and image:
         if is_iso_file(image):
             args += [
-                "-drive", "file=%s,media=cdrom,readonly=on" % image,
+                "-drive", "file=%s,if=none,id=cd,media=cdrom,"
+                          "readonly=on" % image,
                 "-device", "ide-cd,drive=cd,bus=ahci.2",
                 "-boot", "order=d",
             ]
