@@ -242,6 +242,14 @@ extension, not a distribution.
 - The `.so` owns the machine; Python only feeds it.
 - VF struct + reconnect + Hamming are the product; everything else is
   plumbing.
+- One program on the CPU: the operator.  The high-level work above it
+  should be digested into VF state, not left to the CPU; QEMU is the
+  machine the operator carries, not a second workload to tune.
+  Passthrough, KVM and device-model tweaks are second-hand hardware:
+  they change the guest's illusion, not the absolute wall clock
+  (`CLOCK_MONOTONIC` via `_clock_word`).  Guest run (TCG) is the
+  compatibility path for installing/running a real OS; the feed is the
+  operator's own path.
 - The kernel is the first operator layer: upstream Linux, no distro
   kernel and no distro userland; above it there is only `/init` + `/lit`
   (the LIT ABI) and QEMU for the guest.  The kernel is the cyber mapper,
