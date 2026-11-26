@@ -313,10 +313,10 @@ def bind_vfio(bdf):
 def vfio_bind_all(mode, guest):
     """Scan every PCI endpoint; hand the machine over except the disk."""
     global VFIO_BDFS, VFIO_GROUPS
-    if karg("lit.devices") not in ("all", "safe"):
-        # Fully emulated: no VFIO, no IOMMU groups, no reset.  The old
-        # frozen-knot mode.  lit.devices=all/safe opts back in.
-        print("lit: emulated devices (no VFIO)", flush=True)
+    devices_mode = karg("lit.devices") or "safe"   # safe is the default
+    if devices_mode == "host":
+        # Fully emulated: no VFIO, no IOMMU groups, no reset.
+        print("lit: emulated devices (lit.devices=host)", flush=True)
         return
     if mode != "guest":
         # The guest installer must see a plain emulated PC, not the real
