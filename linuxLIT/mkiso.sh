@@ -105,16 +105,6 @@ menuentry 'Run Lit (live, serial)' --class linux {
           loglevel=7 sysrq=0 lit.guest.run=1
     initrd /boot/linuxlit-install-$kver.img
 }
-menuentry 'Run Lit (feed, screen)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=tty0 loglevel=7 \
-          sysrq=0 lit.feed=1 lit.feed.panel=1
-    initrd /boot/linuxlit-install-$kver.img
-}
-menuentry 'Run Lit (feed, serial)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=ttyS0,115200n8 \
-          loglevel=7 sysrq=0 lit.feed=1 lit.feed.panel=1
-    initrd /boot/linuxlit-install-$kver.img
-}
 EOF
 cp "$stage/boot/grub/grub.cfg" "$stage/boot/grub2/grub.cfg"
 "$grub_script_check" "$stage/boot/grub/grub.cfg"
