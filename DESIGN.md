@@ -275,7 +275,7 @@ P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AH
 
 构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品仍然是 upstream Linux + Miniconda + QEMU + LIT；容器里的 Debian 不会被复制进产品。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。64G U 盘的系统盘大小由 `--system-size` 或闪存盘自动决定。
 
-物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘。guest 始终全模拟：TCG `-cpu max`，每个设备都是 QEMU 自己的模型，guest 和安装器都走串口控制台（`-display none -serial stdio`）；没有 VFIO、没有物理设备直通、没有 IOMMU group。唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。feed 是诊断路径，产品菜单不含 feed 项。不做 9p/virtiofs 文件共享，不做第二套计算引擎。
+物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘。guest 始终全模拟：TCG `-cpu max`，每个设备都是 QEMU 自己的模型，guest 和安装器都走串口控制台（`-display none -serial stdio`）；没有 VFIO、没有物理设备直通、没有 IOMMU group。唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。`Run LIT` 在 LITGUEST 还是空盘时直接启动安装介质，装完后同一入口启动 guest；feed 是诊断路径，产品菜单不含 feed 项。不做 9p/virtiofs 文件共享，不做第二套计算引擎。
 
 内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面只有一个 ABI 用户态 `/init` + `/lit`，负责把 LIT 这个赛博字节码大怪物跑起来，QEMU 只是 guest 的机器。不接不必要的外设，不复制发行版包装；guest 的 Arch/Alpine 与宿主无关，P3 是 OS-agnostic 的整盘。`stub.sh` 可以把整条苹果流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 64G U 盘，R9 上量 ns。
 

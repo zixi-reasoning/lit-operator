@@ -309,9 +309,11 @@ extension, not a distribution.
   is QEMU's own model. The disk is the one seam: LITGUEST is the only
   whole disk QEMU sees; P1/P2 are never attached.
 - The installed GRUB has `Run LIT` (default 0) and, when
-  `/opt/lit/guest.img` exists, `Install guest OS in QEMU`. The ISO has
-  install + live entries; the current distro's GRUB only carries the
-  dev-only install entry.
+  `/opt/lit/guest.img` exists, `Install guest OS in QEMU`. `Run LIT`
+  boots the installer medium while LITGUEST is still blank, so one
+  entry both installs the guest OS and, afterwards, runs it. The ISO
+  has install + live entries; the current distro's GRUB only carries
+  the dev-only install entry.
 - The kernel is upstream Linux (`KERNEL_REF=stable|master`, or
   `KERNEL_SRC`), built by `build.sh`; no distro kernel/config is copied.
 - Diagnostics use the system tool: the feed diagnostic calls htop/top

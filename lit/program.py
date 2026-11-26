@@ -13,7 +13,7 @@ any x86 Linux kernel plus this userland is enough.
 
 【物化后的 guest 把所有物理&虚拟设备 mapping 冻结扭结】
      -> lit 在每个石英步上
-lit石英 = ABI石英(【物化后的 guest（一定是冻结）】)   -kvm / -tcg
+lit石英 = ABI石英(【物化后的 guest（一定是冻结）】)
      -> 【lit 再回写到虚拟磁盘块里面】
 
 No guest instruction logic and no decoder.  An ELF's PT_LOAD segments, a

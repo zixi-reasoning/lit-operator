@@ -325,7 +325,7 @@ rsync -a --delete \
 # The kernel is upstream; its modules are already in $rootfs/lib/modules.
 # The list is generated against that tree, not against the build host's
 # running kernel.  Built-ins need no entry; finit_module gets the rest.
-mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk kvm kvm_amd kvm_intel ext4 vfat efivarfs"}
+mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk ext4 vfat efivarfs"}
 
 say "first idiot: collecting modules from the upstream tree"
 mkdir -p "$rootfs/opt/lit"
@@ -337,8 +337,8 @@ done | awk '!seen[$0]++' >"$work/modules.list"
 cp "$work/modules.list" "$rootfs/opt/lit/modules.list"
 say "first idiot modules: $(wc -l < "$work/modules.list") entries"
 
-# QEMU is the device/memory/ABI shell.  The nanny can run the guest on
-# KVM/TCG or freeze it for the LIT feed; SeaBIOS only, no EDK2/IPXE.
+# QEMU is the device/memory/ABI shell: fully emulated (TCG), the guest's
+# machine; the nanny can freeze it for the LIT feed.  SeaBIOS only.
 if [ "${LIT_QEMU:-1}" = 1 ] && [ -x /usr/bin/qemu-system-x86_64 ]; then
     say "second idiot: installing qemu-system-x86_64 (the guest's machine)"
     mkdir -p "$rootfs/usr/bin" "$rootfs/usr/share"

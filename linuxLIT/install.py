@@ -655,12 +655,11 @@ def write_grub_cfg(fs_uuid, part_uuid):
     LAST_STAGE = "grub.cfg"
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
-    # Safe default: the host keeps the display (tty0 + efifb), the
-    # guest gets an emulated VGA rendered by QEMU curses.  lit.devices=
-    # all is the opt-in full passthrough (x-vga, host goes serial).
+    # Fully emulated: QEMU's own device models, no IOMMU/VFIO.  Run LIT
+    # boots the installer medium when LITGUEST is still blank, so one
+    # entry both installs the guest OS and, afterwards, runs it.
     common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
-              "init=/init amd_iommu=on intel_iommu=on iommu=pt "
-              "fbcon=font:VGA8x8"
+              "init=/init fbcon=font:VGA8x8"
               % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"

@@ -202,271 +202,12 @@ def root_expose():
     return False
 
 
-# --- physical devices: the guest is the machine, the disk is the seam --
+# --- the guest disk is the one seam ------------------------------------
 #
-# The guest is not a VFIO-less VM: every PCI endpoint we can hand over is
-# bound to vfio-pci and passed to QEMU as-is, so the APU/GPU, the NIC, the
-# USB controllers and the rest are the real devices, not models.  The one
-# seam is the disk: the controller that backs LITGUEST (and the LIT root)
-# stays on the host, and QEMU exposes LITGUEST as one whole AHCI disk;
-# P1/P2 are never attached.  Feed mode keeps every device on the host:
-# the feed is the diagnostic path and htop owns the console.
-# ``lit.devices=host`` opts out.
-
-PCI_CLASS_BRIDGE = 0x06
-PCI_CLASS_MEMORY = 0x05
-PCI_CLASS_IOMMU = 0x0806
-
-VFIO_BDFS = []
-VFIO_GROUPS = set()
-
-
-def write_file(path, text):
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
-
-
-def _bdf(text):
-    if len(text) != 12 or text[4] != ":" or text[7] != ":" or text[10] != ".":
-        return False
-    return all(c in "0123456789abcdef"
-               for c in text.replace(":", "").replace(".", ""))
-
-
-def block_controller(dev):
-    """The PCI BDF of the controller that owns a block device."""
-    if not dev:
-        return None
-    name = os.path.basename(os.path.realpath(dev))
-    base = "/sys/class/block/" + name
-    if os.path.exists(base + "/partition"):
-        disk = os.path.basename(os.path.dirname(os.path.realpath(base)))
-        base = "/sys/class/block/" + disk
-    found = None
-    for part in os.path.realpath(base).split(os.sep):
-        if _bdf(part):
-            found = part
-    return found
-
-
-def root_device():
-    try:
-        with open("/proc/self/mounts", "r", encoding="utf-8") as fh:
-            for line in fh:
-                fields = line.split()
-                if len(fields) > 1 and fields[1] == "/":
-                    return fields[0]
-    except OSError:
-        pass
-    return None
-
-
-def iommu_group(bdf):
-    link = "/sys/bus/pci/devices/%s/iommu_group" % bdf
-    try:
-        return int(os.path.basename(os.path.realpath(link)))
-    except (OSError, ValueError):
-        return None
-
-
-def pci_class(bdf):
-    try:
-        return int(read_file("/sys/bus/pci/devices/%s/class" % bdf), 16)
-    except ValueError:
-        return 0
-
-
-def vfio_bound(bdf):
-    link = "/sys/bus/pci/devices/%s/driver" % bdf
-    try:
-        return os.path.basename(os.path.realpath(link)) == "vfio-pci"
-    except OSError:
-        return False
-
-
-def bind_vfio(bdf):
-    base = "/sys/bus/pci/devices/" + bdf
-    if vfio_bound(bdf):
-        return True
-    try:
-        driver = base + "/driver"
-        if os.path.exists(driver):
-            write_file(driver + "/unbind", bdf)
-        override = base + "/driver_override"
-        if os.path.exists(override):
-            write_file(override, "vfio-pci")
-            write_file("/sys/bus/pci/drivers/vfio-pci/bind", bdf)
-        else:
-            write_file("/sys/bus/pci/drivers/vfio-pci/new_id",
-                       "%s %s" % (read_file(base + "/vendor"),
-                                  read_file(base + "/device")))
-        return vfio_bound(bdf)
-    except OSError as exc:
-        print("lit: vfio bind %s failed: %s" % (bdf, exc), flush=True)
-        return False
-
-
-def vfio_bind_all(mode, guest):
-    """Scan every PCI endpoint; hand the machine over except the disk."""
-    global VFIO_BDFS, VFIO_GROUPS
-    devices_mode = karg("lit.devices") or "safe"   # safe is the default
-    if devices_mode == "host":
-        # Fully emulated: no VFIO, no IOMMU groups, no reset.
-        print("lit: emulated devices (lit.devices=host)", flush=True)
-        return
-    if mode != "guest":
-        # The guest installer must see a plain emulated PC, not the real
-        # controllers: passing an incompatible host controller (ASMedia
-        # et al.) kills the installer kernel before its UI.  Passthrough
-        # belongs to the installed guest, not to the installer.
-        print("lit: %s mode uses emulated devices (no VFIO)" % mode,
-              flush=True)
-        return
-    if not os.path.exists("/sys/bus/pci/drivers/vfio-pci"):
-        print("lit: no vfio-pci in this kernel; devices stay on the host",
-              flush=True)
-        return
-    disk = set()
-    for dev in (guest, root_device()):
-        bdf = block_controller(dev)
-        if bdf:
-            disk.add(bdf)
-    if not disk:
-        print("lit: cannot locate the disk controller; no passthrough",
-              flush=True)
-        return
-    devices = {}
-    for bdf in os.listdir("/sys/bus/pci/devices"):
-        cls = pci_class(bdf)
-        devices[bdf] = (cls, cls >> 16, iommu_group(bdf))
-    blocked = set()
-    for bdf in disk:
-        group = devices.get(bdf, (0, 0, None))[2]
-        if group is None:
-            print("lit: disk controller %s has no IOMMU group; no "
-                  "passthrough" % bdf, flush=True)
-            return
-        blocked.add(group)
-    for bdf, (cls, base, group) in devices.items():
-        if base == PCI_CLASS_BRIDGE and group is not None:
-            blocked.add(group)      # VFIO cannot pass a bridge
-    groups = {}
-    for bdf, (cls, base, group) in devices.items():
-        if group is not None:
-            groups.setdefault(group, []).append(bdf)
-    devices_mode = karg("lit.devices") or "safe"  # safe = display stays host
-    if devices_mode == "print":
-        for group, members in sorted(groups.items()):
-            desc = []
-            for bdf in members:
-                cls, base, _ = devices[bdf]
-                desc.append("%s(0x%06x)" % (bdf, cls))
-            print("lit: group %d: %s" % (group, " ".join(desc)),
-                  flush=True)
-    if karg("lit.devices.gpu") != "1" and devices_mode == "safe":
-        # Safe mode keeps the display group on the host: an iGPU has no
-        # usable FLR and QEMU can stall in its reset, and the host VT
-        # console needs the display.  The default (all) passes it.
-        for bdf, (cls, base, group) in devices.items():
-            if base == 0x03 and group is not None:
-                blocked.add(group)
-                print("lit: safe mode: display group %d (%s) stays on the "
-                      "host" % (group, bdf), flush=True)
-    # A group is owned by QEMU only when every member is passed; one
-    # bridge / memory controller / IOMMU member makes the whole group
-    # unusable ("depends on group N, which is not owned").
-    for group, members in groups.items():
-        if group in blocked:
-            continue
-        for bdf in members:
-            cls, base, _ = devices[bdf]
-            if base in (PCI_CLASS_BRIDGE, PCI_CLASS_MEMORY) or \
-                    (cls >> 8) == PCI_CLASS_IOMMU:
-                blocked.add(group)
-                print("lit: group %d contains %s (class 0x%06x); "
-                      "kept on the host" % (group, bdf, cls), flush=True)
-                break
-    passed = [bdf for bdf, (cls, base, group) in sorted(devices.items())
-              if group is not None and group not in blocked]
-    for bdf in passed:
-        bind_vfio(bdf)
-    for group, members in groups.items():
-        if group in blocked:
-            continue
-        if all(vfio_bound(bdf) for bdf in members):
-            VFIO_GROUPS.add(group)
-        else:
-            for bdf in members:
-                if vfio_bound(bdf):
-                    try:
-                        write_file("/sys/bus/pci/drivers/vfio-pci/unbind",
-                                   bdf)
-                    except OSError:
-                        pass
-                try:
-                    write_file("/sys/bus/pci/devices/%s/driver_override"
-                               % bdf, "")
-                except OSError:
-                    pass
-            print("lit: group %d is incomplete; left on the host" % group,
-                  flush=True)
-    VFIO_BDFS[:] = [bdf for bdf in passed
-                    if devices[bdf][2] in VFIO_GROUPS]
-    print("lit: passthrough %d PCI devices in %d IOMMU groups; disk seam: %s"
-          % (len(VFIO_BDFS), len(VFIO_GROUPS), " ".join(sorted(disk))),
-          flush=True)
-
-
-def _mknod_from_sysfs(dirpath, node, devfile):
-    dev = read_file(devfile)
-    if ":" not in dev:
-        return False
-    try:
-        major, minor = (int(x) for x in dev.split(":"))
-    except ValueError:
-        return False
-    _mknod(dirpath, node, 0o660 | stat.S_IFCHR, os.makedev(major, minor))
-    return True
-
-
-def vfio_nodes():
-    """Expose /dev/vfio/vfio and the group nodes in the sealed /dev.
-
-    The container is a misc device with nodename "vfio/vfio" (sysfs:
-    /sys/class/misc/vfio); a group is a class device named by its id
-    (sysfs: /sys/class/vfio/17, devnode vfio/17).
-    """
-    if not VFIO_BDFS:
-        return
-    os.makedirs("/dev/vfio", exist_ok=True)
-    _mknod_from_sysfs("/dev/vfio", "vfio", "/sys/class/misc/vfio/dev")
-    try:
-        names = os.listdir("/sys/class/vfio")
-    except OSError:
-        names = []
-    for name in names:
-        if name.isdigit():
-            node = name            # a group device: /sys/class/vfio/17
-        elif name.startswith("noiommu-") and name[8:].isdigit():
-            node = name[8:]
-        elif name == "vfio":
-            node = "vfio"
-        else:
-            continue
-        _mknod_from_sysfs("/dev/vfio", node,
-                          "/sys/class/vfio/%s/dev" % name)
-    print("lit: /dev/vfio nodes: %s"
-          % " ".join(sorted(os.listdir("/dev/vfio"))), flush=True)
-
-
-def vfio_qemu_args():
-    args = []
-    for bdf in VFIO_BDFS:
-        # A display function is the guest's VGA: expose its VGA address
-        # spaces, and QEMU runs with no emulated VGA at all.
-        extra = ",x-vga=on" if (pci_class(bdf) >> 16) == 0x03 else ""
-        args += ["-device", "vfio-pci,host=" + bdf + extra]
-    return args
+# QEMU is fully emulated: every device inside it is QEMU's own model.  The
+# disk is the seam: LITGUEST is one whole AHCI disk; P1/P2 are never
+# attached.  A blank LITGUEST boots the installer medium from the same
+# Run LIT entry; an installed one boots from disk.
 
 
 def guest_image():
@@ -481,6 +222,25 @@ def is_iso_file(path):
             return fh.read(5) == b"CD001"
     except OSError:
         return False
+
+
+def guest_disk_blank():
+    """True while LITGUEST has no boot sector/partition table.
+
+    Read the sealed node: after seal_dev the pre-seal /dev/sdX path is
+    gone.  A fresh LITGUEST is a raw zeroed whole disk; an install writes
+    a boot signature or partition table (0x55AA plus entries).  Until
+    then Run LIT boots the installer medium, so one entry both installs
+    the guest OS and, after the install, runs it.
+    """
+    try:
+        with open(GUEST_NODE, "rb") as fh:
+            mbr = fh.read(512)
+    except OSError:
+        return False
+    if len(mbr) < 512 or mbr[510:512] != b"\x55\xaa":
+        return True
+    return all(b == 0 for b in mbr[446:510])
 
 
 def write_raw(image, dev):
@@ -530,7 +290,9 @@ def qemu_args(guest, litroot, expose, mode, image):
                       % ROOT_NODE,
             "-device", "ide-hd,drive=litroot,bus=ahci.1",
         ]
-    if mode == "install" and image:
+    install_cd = (mode == "install" or
+                  (mode == "guest" and guest and guest_disk_blank()))
+    if install_cd and image:
         if is_iso_file(image):
             args += [
                 "-drive", "file=%s,if=none,id=cd,media=cdrom,"
@@ -538,7 +300,7 @@ def qemu_args(guest, litroot, expose, mode, image):
                 "-device", "ide-cd,drive=cd,bus=ahci.2",
                 "-boot", "order=d",
             ]
-        else:
+        elif mode == "install":
             write_raw(image, GUEST_NODE)
             args += ["-boot", "order=c"]
     else:
@@ -580,8 +342,6 @@ DEV_NODES = (
     ("tty", 5, 0), ("console", 5, 1),
 )
 CAP_DAC_OVERRIDE = 1
-CAP_SYS_RAWIO = 17
-CAP_SYS_ADMIN = 21
 LINUX_CAPABILITY_VERSION_3 = 0x20080522
 
 
@@ -755,8 +515,8 @@ def seal_dev(guest, litroot):
     """Replace devtmpfs with a minimal static /dev: no host block devices.
 
     Only /dev/litguest (p3) and, when the root-exposure file exists,
-    /dev/litroot (p2, read-only in QEMU) are block nodes.  /dev/kvm is
-    kept when KVM is available; every other host block device is gone.
+    /dev/litroot (p2, read-only in QEMU) are block nodes; every other
+    host block device is gone.
     """
     stage = "/run/dev"
     if not mount("tmpfs", stage, "tmpfs", "mode=755"):
@@ -764,12 +524,6 @@ def seal_dev(guest, litroot):
     for name, major, minor in DEV_NODES:
         _mknod(stage, name, 0o666 | stat.S_IFCHR,
                os.makedev(major, minor))
-    if os.path.exists("/dev/kvm"):
-        try:
-            st = os.stat("/dev/kvm")
-            _mknod(stage, "kvm", 0o660 | stat.S_IFCHR, st.st_rdev)
-        except OSError:
-            pass
     exposed = []
     for name, dev in (("litguest", guest), ("litroot", litroot)):
         if not dev:
@@ -791,11 +545,10 @@ def seal_dev(guest, litroot):
     return True
 
 
-def drop_caps(extra=0):
+def drop_caps():
     """Drop every capability except CAP_DAC_OVERRIDE (the raw disk file is
-    root-owned).  VFIO passthrough keeps CAP_SYS_RAWIO/CAP_SYS_ADMIN for
-    QEMU; no mount/module/mknod afterwards."""
-    keep = (1 << CAP_DAC_OVERRIDE) | extra
+    root-owned); no mount/module/mknod afterwards."""
+    keep = 1 << CAP_DAC_OVERRIDE
     hdr = _CapHeader(LINUX_CAPABILITY_VERSION_3, 0)
     data = (_CapData * 2)()
     data[0].effective = keep
@@ -986,8 +739,8 @@ def lock_console():
 
 def main():
     os.environ["TERM"] = "linux"
-    # QEMU's curses backend converts the VGA font from CP437 through the
-    # locale charset; the C locale cannot, and QEMU exits rc=1 in a loop.
+    # The guest console is the serial line; a UTF-8 locale keeps Python
+    # and the diagnostic htop clean.
     os.environ["LANG"] = "C.UTF-8"
     os.environ["LC_ALL"] = "C.UTF-8"
     os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
