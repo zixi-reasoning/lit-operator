@@ -43,6 +43,7 @@ kernel_ref=${KERNEL_REF:-stable}
 kernel_src=${KERNEL_SRC:-}
 flash=""
 build_medium=${LIT_MEDIUM:-0}
+build_incremental=${LIT_INCREMENTAL:-0}
 force_native=0
 force_container=0
 build_image=${LIT_BUILD_IMAGE:-linuxlit-build}
@@ -108,6 +109,8 @@ Options:
   --build-medium       build a self-build medium instead of a prebuilt
                        install medium: the target scans itself, compiles
                        its own kernel, installs, and reboots
+  --incremental        keep .linuxLIT/build and reuse kernel objects,
+                       Miniconda, and the rootfs; only rebuild what changed
   --march MARCH        native, x86-64-v2 (i3), x86-64-v3 (AVX2)
   --kernel-ref REF     stable (default), master, or a version
   --kernel-src PATH    existing upstream Linux tree
@@ -144,6 +147,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --flash) [ $# -ge 2 ] || die "--flash needs a device"; flash=$2; shift 2 ;;
         --build-medium) build_medium=1; shift ;;
+        --incremental) build_incremental=1; shift ;;
         --out) [ $# -ge 2 ] || die "--out needs a directory"; outdir=$2; shift 2 ;;
         --march) [ $# -ge 2 ] || die "--march needs a value"; march=$2; shift 2 ;;
         --kernel-ref) [ $# -ge 2 ] || die "--kernel-ref needs a value"; kernel_ref=$2; shift 2 ;;
@@ -189,12 +193,16 @@ build_native() {
     # stale linuxlit-* artifact in the output directory.  This runs inside
     # the container in container mode, where root can unlink whatever the
     # previous burn left behind.
-    clean_dir "$root/.linuxLIT" "$root/build"
+    if [ "$build_incremental" = 1 ]; then
+        say "incremental: keeping .linuxLIT/build (kernel objects, Miniconda, rootfs)"
+    else
+        clean_dir "$root/.linuxLIT" "$root/build"
+    fi
     rm -f "$outdir"/linuxlit-*.iso "$outdir"/linuxlit-*.sha256
     [ -x "$root/linuxLIT/build.sh" ] || die "missing linuxLIT/build.sh"
     say "pulling the first idiot (upstream Linux kernel source) and assembling the native LIT host"
     KERNEL_REF="$kernel_ref" KERNEL_SRC="$kernel_src" LIT_MARCH="$march" \
-        LIT_MEDIUM="$build_medium" \
+        LIT_MEDIUM="$build_medium" LIT_INCREMENTAL="$build_incremental" \
         HERMES_SRC="$hermes_src" HERMES_REF="$hermes_ref" \
         "$root/linuxLIT/build.sh"
     kver=$(cat "$root/build/kver" 2>/dev/null || true)
@@ -247,7 +255,7 @@ container_build() {
     fi
     "$engine" run --rm --platform "$build_platform" "${mounts[@]}" -w /work \
         -e LIT_IN_CONTAINER=1 -e LIT_MARCH="$march" \
-        -e LIT_MEDIUM="$build_medium" \
+        -e LIT_MEDIUM="$build_medium" -e LIT_INCREMENTAL="$build_incremental" \
         -e KERNEL_REF="$kernel_ref" \
         -e MINICONDA_URL="${MINICONDA_URL:-https://mirror.sysu.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh}" \
         ${kernel_env[@]+"${kernel_env[@]}"} \

@@ -43,6 +43,7 @@ rootfs="$work/rootfs"
 cache="$work/cache"
 prefix="$rootfs/opt/miniconda3"
 lit_medium=${LIT_MEDIUM:-0}
+lit_incremental=${LIT_INCREMENTAL:-0}
 url=${MINICONDA_URL:-https://mirror.sysu.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh}
 installer="$cache/Miniconda3-latest-Linux-x86_64.sh"
 
@@ -53,12 +54,17 @@ say() { printf 'linuxLIT: %s\n' "$*"; }
 # macOS virtiofs mount Finder can drop .DS_Store back into a directory
 # between the last unlink and the rmdir ("Directory not empty"); a retry
 # always wins that race.
-for _ in 1 2 3 4 5; do
-    rm -rf "$work" && break
-    sleep 0.2
-done
-rm -rf "$work"
-mkdir -p "$cache" "$rootfs/opt"
+if [ "$lit_incremental" = 1 ] && [ -d "$work" ]; then
+    say "incremental: reusing $work (kernel objects, Miniconda, rootfs)"
+    mkdir -p "$cache" "$rootfs/opt"
+else
+    for _ in 1 2 3 4 5; do
+        rm -rf "$work" && break
+        sleep 0.2
+    done
+    rm -rf "$work"
+    mkdir -p "$cache" "$rootfs/opt"
+fi
 
 if [ ! -x "$prefix/bin/python" ]; then
     rm -rf "$prefix"
@@ -265,9 +271,23 @@ for dep in project.get("dependencies", []):
     print(dep)
 PY
     )
-    if [ "${#hermes_deps[@]}" -gt 0 ]; then
-        "$py" -m pip install --no-input "${hermes_deps[@]}"
+    # browser-harness==0.1.13 pins pillow==12.3.0; Hermes's [tool.uv]
+    # override-dependencies holds Pillow==13.0.0.  pip has no override
+    # mechanism, so reproduce the uv resolution: everything else, then
+    # Pillow 13, then browser-harness --no-deps plus its non-pillow deps.
+    hermes_rest=()
+    for dep in "${hermes_deps[@]}"; do
+        case "$dep" in
+            browser-harness*|Pillow*) ;;
+            *) hermes_rest+=("$dep") ;;
+        esac
+    done
+    if [ "${#hermes_rest[@]}" -gt 0 ]; then
+        "$py" -m pip install --no-input "${hermes_rest[@]}"
     fi
+    "$py" -m pip install --no-input "Pillow==13.0.0"
+    "$py" -m pip install --no-input --no-deps "browser-harness==0.1.13"
+    "$py" -m pip install --no-input cdp-use fetch-use websockets
     # Wheel .pth files can carry the build-time rootfs path; rewrite it
     # to the runtime path so the installed site-packages works as /.
     for pth in "$prefix"/lib/python*/site-packages/*.pth; do
