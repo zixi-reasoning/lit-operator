@@ -24,7 +24,6 @@ set -x
 ROOT=/opt/lit
 SRC=$ROOT/linux
 REPO=$ROOT/repo
-FRAGMENT=$ROOT/kernel.config
 WORK=/run/lit-build
 LOG=$WORK/build.log
 STATUS=$WORK/status
@@ -89,33 +88,18 @@ say "hardware scan: $WORK/hardware.txt"
 
 # --- 2. configure and compile this machine's kernel -------------------
 stage configure
-say "configuring the kernel for this machine"
+say "configuring the full upstream defconfig"
 [ -d "$SRC" ] || die "missing kernel source: $SRC"
-[ -f "$FRAGMENT" ] || die "missing kernel fragment: $FRAGMENT"
 
 cd "$SRC"
-make ARCH=x86_64 tinyconfig
-if [ -r /proc/config.gz ]; then
-    zcat /proc/config.gz >.config
-elif [ -r "/boot/config-$(uname -r)" ]; then
-    cp "/boot/config-$(uname -r)" .config
-fi
-# Merge the LIT fragment over the bootstrap config.  Kconfig's reader
-# applies duplicate assignments in order, so appending the fragment
-# makes its values win; olddefconfig below resolves dependencies.
-# Do not call merge_config.sh here: this kernel's version needs GNU
-# coreutils (readlink -m), and the medium has BusyBox only.
-{
-    printf '\n'
-    cat "$FRAGMENT"
-} >> .config
-# Keep the drivers this boot actually used.  The fragment already covers
-# the critical ones; localmodconfig trims the rest and adds the R9's own
-# discovered modules.
-if command -v lsmod >/dev/null 2>&1; then
-    yes "" | make ARCH=x86_64 localmodconfig >/dev/null 2>&1 || true
-fi
-make ARCH=x86_64 olddefconfig
+# The medium carries a source tree that was already built once; start
+# from a clean tree so no object from another config is reused.
+make ARCH=x86_64 mrproper
+# Full upstream defconfig: no tinyconfig, no per-machine merge, no
+# localmodconfig.  There is exactly one userland above the kernel, so
+# kernel size does not matter; a stock defconfig keeps every driver the
+# architecture build enables.
+make ARCH=x86_64 defconfig
 
 stage compile
 say "compiling the kernel with $(nproc) jobs; tail -f $LOG to follow"
