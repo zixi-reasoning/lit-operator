@@ -100,9 +100,15 @@ if [ -r /proc/config.gz ]; then
 elif [ -r "/boot/config-$(uname -r)" ]; then
     cp "/boot/config-$(uname -r)" .config
 fi
-# Merge the LIT fragment over the bootstrap config.  The fragment carries
-# the storage/NIC/USB drivers needed to reach the box after reboot.
-scripts/kconfig/merge_config.sh -O "$SRC" -m .config "$FRAGMENT"
+# Merge the LIT fragment over the bootstrap config.  Kconfig's reader
+# applies duplicate assignments in order, so appending the fragment
+# makes its values win; olddefconfig below resolves dependencies.
+# Do not call merge_config.sh here: this kernel's version needs GNU
+# coreutils (readlink -m), and the medium has BusyBox only.
+{
+    printf '\n'
+    cat "$FRAGMENT"
+} >> .config
 # Keep the drivers this boot actually used.  The fragment already covers
 # the critical ones; localmodconfig trims the rest and adds the R9's own
 # discovered modules.
