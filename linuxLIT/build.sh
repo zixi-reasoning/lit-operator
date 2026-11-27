@@ -444,6 +444,16 @@ if [ "$lit_medium" = 1 ]; then
         mkdir -p "$rootfs$gcc_inc"
         cp -a "$gcc_inc/." "$rootfs$gcc_inc/"
     fi
+    # Debian puts the real compiler in /usr/libexec/gcc/.../cc1, not in
+    # the -print-libgcc-file-name directory.  Without cc1 every gcc
+    # invocation fails and the kernel reports "this C compiler is not
+    # supported".
+    for prog in cc1 cc1plus; do
+        p=$(gcc -print-prog-name="$prog")
+        [ -f "$p" ] || continue
+        mkdir -p "$rootfs$(dirname "$p")"
+        cp -a "$p" "$rootfs$p"
+    done
     for h in /usr/include/libelf.h /usr/include/gelf.h /usr/include/openssl; do
         [ -e "$h" ] || continue
         mkdir -p "$rootfs$(dirname "$h")"
