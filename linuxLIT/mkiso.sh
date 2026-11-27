@@ -85,19 +85,9 @@ if serial --unit=0 --speed=115200; then
     terminal_output console serial
 fi
 
-menuentry 'Build LIT on this machine' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init lit.build=1 lit.install.erase=1 \
-          ip=dhcp console=ttyS0,115200n8 console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
-    initrd /boot/linuxlit-install-$kver.img
-}
-menuentry 'Install Lit (screen)' --class linux {
+menuentry 'Install Lit (auto)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid ip=dhcp console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
-    initrd /boot/linuxlit-install-$kver.img
-}
-menuentry 'Install Lit (serial)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid ip=dhcp console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          lit.medium=LABEL=$volid ip=dhcp console=ttyS0,115200n8 console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, screen)' --class linux {
