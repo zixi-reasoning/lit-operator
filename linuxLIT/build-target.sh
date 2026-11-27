@@ -15,6 +15,11 @@
 #     `ssh -t root@<box> /bin/sh` and `tail -f /run/lit-build/build.log`.
 set -eu
 set -o pipefail 2>/dev/null || true
+# Make the on-target log visible on the machine's own console, and print
+# the failing line instead of dying silently.
+exec >/dev/console 2>&1
+trap 'echo "lit-build: FAILED at line $LINENO" >/dev/console' ERR
+set -x
 
 ROOT=/opt/lit
 SRC=$ROOT/linux

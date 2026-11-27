@@ -87,7 +87,7 @@ fi
 
 menuentry 'Build LIT on this machine' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.build=1 lit.install.erase=1 \
-          ip=dhcp console=tty0 console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          ip=dhcp console=ttyS0,115200n8 console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Install Lit (screen)' --class linux {

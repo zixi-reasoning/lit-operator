@@ -301,7 +301,8 @@ flash_device() {
         read -r answer || die "no FLASH on stdin; run this in a terminal"
         answer=$(printf '%s' "$answer" | tr '[:lower:]' '[:upper:]')
         [ "$answer" = FLASH ] || die "aborted (got '$answer')"
-        diskutil unmountDisk "$flash" >/dev/null
+        diskutil unmountDisk force "$flash" >/dev/null 2>&1 ||
+            diskutil unmountDisk "$flash" >/dev/null
         raw=/dev/r${flash#/dev/}
         sudo dd if="$artifact" of="$raw" bs=4m
         sync
