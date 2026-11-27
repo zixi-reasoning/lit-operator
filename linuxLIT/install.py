@@ -46,8 +46,11 @@ EFI_LABEL = "LITEFI"
 ROOT_LABEL = "LITROOT"
 ROOT_MIN_MIB = 10240
 KVER = os.environ.get("LIT_KVER") or os.uname().release
-TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
+TOOL_PATH = "/opt/lit/installer/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 os.environ["PATH"] = TOOL_PATH
+# The installer tools come from the Debian rootfs; keep their libraries
+# in a private directory so they never clash with the Arch rootfs libs.
+os.environ["LD_LIBRARY_PATH"] = "/opt/lit/installer/lib"
 
 RB_AUTOBOOT = 0x01234567
 RB_POWER_OFF = 0x4321FEDC
