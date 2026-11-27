@@ -464,7 +464,11 @@ if [ "$lit_medium" = 1 ]; then
     libexec_dir=$(dirname "$(gcc -print-prog-name=cc1)")
     multiarch=$(gcc -print-multiarch 2>/dev/null || true)
     [ -n "$multiarch" ] || multiarch=x86_64-linux-gnu
-    for d in "$gcc_dir" "$libexec_dir" "/usr/lib/$multiarch" /usr/include; do
+    # Debian 13 keeps the kernel UAPI headers under /usr/lib/linux and
+    # points /usr/include/<arch>/asm/* at them; without this tree every
+    # <asm/errno.h> include is a dangling symlink.
+    for d in "$gcc_dir" "$libexec_dir" "/usr/lib/$multiarch" \
+             /usr/lib/linux /usr/include; do
         [ -d "$d" ] || continue
         mkdir -p "$rootfs$d"
         cp -a "$d/." "$rootfs$d/"
