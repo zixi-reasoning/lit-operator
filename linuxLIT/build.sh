@@ -446,6 +446,13 @@ if [ "$lit_medium" = 1 ]; then
              /usr/bin/yes /usr/bin/gzip /usr/bin/xz /usr/bin/tar; do
         copy_tool "$t"
     done
+    # The rest of the standard gcc package: versioned drivers, g++,
+    # cpp, gcc-ar/nm/ranlib and the gcov tools.
+    for t in /usr/bin/gcc* /usr/bin/g++* /usr/bin/cpp* /usr/bin/gcov* \
+             /usr/bin/lto-dump* /usr/bin/x86_64-linux-gnu-gcc* \
+             /usr/bin/x86_64-linux-gnu-g++* /usr/bin/x86_64-linux-gnu-cpp*; do
+        [ -e "$t" ] && copy_tool "$t"
+    done
     # Give the target the whole gcc development environment: gcc's
     # private directory, its libexec programs (cc1, cc1plus, collect2,
     # lto1, lto-wrapper, liblto_plugin.so), every development and runtime
