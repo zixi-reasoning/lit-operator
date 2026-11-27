@@ -226,6 +226,11 @@ int main(int argc, char **argv)
         }
         fprintf(stderr, "%s\n", line);
     }
+    /* Stay up after the halt: litclock may be PID 1, and exiting would
+     * panic the box.  A signal still exits for debugging. */
+    while (!stop) {
+        pause();
+    }
     lit_machine_free(&m);
     close(tfd);
     close(fd_out);

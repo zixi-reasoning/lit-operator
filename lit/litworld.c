@@ -217,6 +217,11 @@ static void make_view(void)
         bind_path(src, dst);
     }
     bind_path("/etc/ssl", VIEW "/etc/ssl");
+    /* TUI/terminfo and timezone data are visible; the host command set
+     * is not. */
+    bind_path("/usr/share/terminfo", VIEW "/usr/share/terminfo");
+    bind_path("/usr/share/zoneinfo", VIEW "/usr/share/zoneinfo");
+    bind_path("/usr/share/locale", VIEW "/usr/share/locale");
     mkdir_p(VIEW "/etc/dropbear");
     chmod(VIEW "/etc/dropbear", 0700);
     make_link("/proc/mounts", VIEW "/etc/mtab");
@@ -255,6 +260,20 @@ static void make_view(void)
 
 PyMODINIT_FUNC PyInit_litabi(void);
 
+/* Never let PID 1 exit: a failed world drops to the view's BusyBox
+ * shell, where the actual traceback can be read and the box stays up. */
+static void drop_to_shell(const char *why)
+{
+    fprintf(stderr, "litworld: %s; dropping to the view's BusyBox shell\n",
+            why);
+    fflush(stderr);
+    execl("/bin/sh", "sh", NULL);
+    warnx_("/bin/sh");
+    for (;;) {
+        pause();
+    }
+}
+
 static const char *WORLD =
     "import sys\n"
     "sys.path.insert(0, '/opt/lit')\n"
@@ -272,6 +291,8 @@ int main(int argc, char **argv)
     (void)argv;
 
     make_view();
+    fprintf(stderr, "litworld: view ready\n");
+    fflush(stderr);
 
     /* A frozen program: advance the LITF state on every clock edge; no
      * opcode interpreter loop.  Without one, run the embedded Python
@@ -299,12 +320,19 @@ int main(int argc, char **argv)
     status = Py_InitializeFromConfig(&config);
     PyConfig_Clear(&config);
     if (PyStatus_Exception(status)) {
-        Py_ExitStatusException(status);
+        fprintf(stderr, "litworld: python init failed: %s\n",
+                status.err_msg ? status.err_msg : "unknown");
+        drop_to_shell("python init failed");
     }
 
+    fprintf(stderr, "litworld: python ready\n");
+    fflush(stderr);
     rc = PyRun_SimpleString(WORLD);
-    if (Py_FinalizeEx() < 0) {
-        return 1;
+    if (rc != 0) {
+        PyErr_Print();
+        drop_to_shell("the Python world raised");
     }
-    return rc == 0 ? 0 : 1;
+    Py_FinalizeEx();
+    drop_to_shell("the Python world finished");
+    return 0;
 }
