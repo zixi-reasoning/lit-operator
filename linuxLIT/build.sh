@@ -434,77 +434,36 @@ if [ "$lit_medium" = 1 ]; then
              /usr/bin/pkg-config /usr/bin/lspci /usr/bin/lsusb; do
         copy_tool "$t"
     done
+    # Give the target the whole gcc development environment: gcc's
+    # private directory, its libexec programs (cc1, cc1plus, collect2,
+    # lto1, lto-wrapper, liblto_plugin.so), every development and runtime
+    # library in the multiarch directory (crt objects, linker scripts,
+    # .a archives, .so linker names, pkg-config files, libelf, libcrypto),
+    # and the libc headers.  Copying individual libraries kept leaving
+    # one more linker input missing at the next stage.
     gcc_dir=$(gcc -print-libgcc-file-name | xargs dirname)
-    if [ -d "$gcc_dir" ]; then
-        mkdir -p "$rootfs$gcc_dir"
-        cp -a "$gcc_dir/." "$rootfs$gcc_dir/"
-    fi
-    gcc_inc=$(gcc -print-file-name=include)
-    if [ -d "$gcc_inc" ]; then
-        mkdir -p "$rootfs$gcc_inc"
-        cp -a "$gcc_inc/." "$rootfs$gcc_inc/"
-    fi
-    # The gcc driver is only the front end.  Debian keeps cc1, cc1plus,
-    # collect2 and the LTO linker plugin in /usr/libexec/gcc/..., and
-    # cc1 itself needs libmpc/libmpfr/libisl.  The driver passes
-    # -fuse-linker-plugin on every link, so the plugin is required even
-    # without LTO.  Copying the driver alone leaves every compile and
-    # link broken; the kernel's compiler probe then prints nothing and
-    # reports "this C compiler is not supported".
     libexec_dir=$(dirname "$(gcc -print-prog-name=cc1)")
-    for prog in cc1 cc1plus collect2 liblto_plugin.so; do
-        p="$libexec_dir/$prog"
-        [ -e "$p" ] || continue
-        mkdir -p "$rootfs$libexec_dir"
-        cp -aL "$p" "$rootfs$libexec_dir/$prog"
-        copy_runtime_deps "$p"
-    done
-    # Compiling and linking the kernel's host programs (kconfig conf,
-    # fixdep, objtool) needs the libc development files -- crt objects,
-    # linker scripts, libc_nonshared.a -- not just the runtime sonames
-    # ldd reports.
-    for f in crt1.o Scrt1.o crti.o crtn.o libc_nonshared.a \
-             libc.so libm.so libmvec.so.1 libgcc_s.so.1 libgomp.so.1 \
-             libelf.so.1; do
-        p=$(gcc -print-file-name="$f" 2>/dev/null)
-        case "$p" in /*) ;; *) continue ;; esac
-        d=$(readlink -f "$(dirname "$p")")
-        [ -e "$d/$f" ] || continue
-        mkdir -p "$rootfs$d"
-        cp -aL "$d/$f" "$rootfs$d/$f"
-        copy_runtime_deps "$d/$f"
-    done
-    # objtool links -lelf, so keep the unversioned linker name too.
-    p=$(gcc -print-file-name=libelf.so.1 2>/dev/null)
-    case "$p" in
-        /*) d=$(readlink -f "$(dirname "$p")")
-            [ -e "$rootfs$d/libelf.so.1" ] &&
-                ln -sf libelf.so.1 "$rootfs$d/libelf.so" ;;
-    esac
-    # Some linker scripts are absolute: Debian's libm.so names
-    # /lib/<multiarch>/libmvec.so.1, while the medium has a real /lib.
-    # Place the few runtime libs the scripts name in both layouts.
     multiarch=$(gcc -print-multiarch 2>/dev/null || true)
-    dup_dirs=""
-    [ -n "$multiarch" ] && dup_dirs="/lib/$multiarch"
-    for d in /lib64 /usr/lib64; do
-        [ -d "$d" ] && dup_dirs="$dup_dirs $d"
+    [ -n "$multiarch" ] || multiarch=x86_64-linux-gnu
+    for d in "$gcc_dir" "$libexec_dir" "/usr/lib/$multiarch" /usr/include; do
+        [ -d "$d" ] || continue
+        mkdir -p "$rootfs$d"
+        cp -a "$d/." "$rootfs$d/"
     done
-    for f in libmvec.so.1 libgcc_s.so.1 libgomp.so.1; do
-        p=$(gcc -print-file-name="$f" 2>/dev/null)
-        case "$p" in /*) ;; *) continue ;; esac
+    # Debian's /lib is a symlink to /usr/lib, but the medium has a real
+    # /lib; linker scripts name absolute /lib/<multiarch> paths.  The
+    # runtime sonames are already there; add the one file libm.so names.
+    p=$(gcc -print-file-name=libmvec.so.1 2>/dev/null)
+    case "$p" in /*) ;; *) p="" ;; esac
+    if [ -n "$p" ]; then
         d=$(readlink -f "$(dirname "$p")")
-        [ -e "$d/$f" ] || continue
-        for dd in $dup_dirs; do
-            mkdir -p "$rootfs$dd"
-            cp -aL "$d/$f" "$rootfs$dd/$f"
-        done
-    done
-    # Host programs include <stdio.h> and <libelf.h>; the medium needs
-    # the development headers, not just the runtime libraries.
-    if [ -d /usr/include ]; then
-        mkdir -p "$rootfs/usr/include"
-        cp -a /usr/include/. "$rootfs/usr/include/"
+        if [ -e "$d/libmvec.so.1" ]; then
+            for dd in "/lib/$multiarch" /lib64 /usr/lib64; do
+                [ -d "$dd" ] || continue
+                mkdir -p "$rootfs$dd"
+                cp -aL "$d/libmvec.so.1" "$rootfs$dd/libmvec.so.1"
+            done
+        fi
     fi
     # Preflight inside the medium rootfs: run the kernel's own compiler
     # probe, then a full compile/link/run with libelf and OpenMP.  This
