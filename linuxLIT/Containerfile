@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         cpio zstd rsync parted e2fsprogs dosfstools kmod bc flex bison \
         libelf-dev libssl-dev python3 xz-utils findutils coreutils \
         util-linux ncurses-base openssl tar gzip perl \
-        busybox-static dropbear-bin \
+        busybox-static dropbear-bin pciutils usbutils \
         grub-common grub2-common grub-pc-bin grub-efi-amd64-bin \
         efibootmgr xorriso mtools \
     && rm -rf /var/lib/apt/lists/*

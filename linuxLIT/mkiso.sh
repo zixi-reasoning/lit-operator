@@ -85,6 +85,11 @@ if serial --unit=0 --speed=115200; then
     terminal_output console serial
 fi
 
+menuentry 'Build LIT on this machine' --class linux {
+    linux /boot/vmlinuz-$kver rdinit=/init lit.build=1 lit.install.erase=1 \
+          ip=dhcp console=tty0 console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+    initrd /boot/linuxlit-install-$kver.img
+}
 menuentry 'Install Lit (screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
           lit.medium=LABEL=$volid ip=dhcp console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
@@ -126,7 +131,7 @@ for f in "/boot/vmlinuz-$kver" "/boot/linuxlit-install-$kver.img" \
         die "missing $f in the ISO"
 done
 zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
-    grep -E '(^|/)(init|lit|litc|install\.py|world\.py|agent-shell|busybox|dropbear|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
+    grep -E '(^|/)(init|lit|litc|install\.py|world\.py|agent-shell|busybox|dropbear|build-target\.sh|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
         >/dev/null || die "install initramfs is missing a required file"
 (cd "$outdir" && sha256sum "$(basename "$out")") >"$out.sha256"
 

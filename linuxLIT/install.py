@@ -45,7 +45,7 @@ ESP_END = "1025MiB"
 EFI_LABEL = "LITEFI"
 ROOT_LABEL = "LITROOT"
 ROOT_MIN_MIB = 10240
-KVER = os.uname().release
+KVER = os.environ.get("LIT_KVER") or os.uname().release
 TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 os.environ["PATH"] = TOOL_PATH
 
@@ -548,11 +548,17 @@ def mount_target(p1, p2):
 
 
 def copy_rootfs():
-    """The running initramfs root is the rootfs: copy it, skip mountpoints."""
+    """The running initramfs root is the rootfs: copy it, skip mountpoints.
+
+    The build medium carries the kernel source, the repo checkout, and the
+    on-target build script; none of them belong in the installed rootfs.
+    """
     global LAST_STAGE
     LAST_STAGE = "rootfs"
     cmd = ["rsync", "-aHAX", "--one-file-system"]
-    for path in (NEWROOT, "/proc", "/sys", "/dev", "/run", "/tmp"):
+    for path in (NEWROOT, "/proc", "/sys", "/dev", "/run", "/tmp",
+                 "/opt/lit/linux", "/opt/lit/repo",
+                 "/opt/lit/build-target.sh", "/opt/lit/kernel.config"):
         cmd += ["--exclude", path]
     cmd += ["/", NEWROOT + "/"]
     sh(cmd)
@@ -587,6 +593,14 @@ def make_boot_initramfs(out):
     find = subprocess.Popen(
         ["find", ".", "-xdev",
          "(", "-path", "./opt/lit/vmlinuz-*", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/linux", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/repo", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/build-target.sh", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/kernel.config", ")",
          "-prune", "-o", "-print0"],
         cwd="/", stdout=subprocess.PIPE)
     cpio = subprocess.Popen(
@@ -679,6 +693,12 @@ def add_efi_entry(dev):
 
 
 def prompt_remove_usb(info):
+    if karg("lit.build") == "1":
+        # The build medium just installed the kernel this machine compiled.
+        # Reboot into it; the boot order (USB vs internal disk) is the
+        # firmware's job.
+        say("build install complete; rebooting into the new kernel")
+        return True
     if karg("lit.install.erase") == "1":
         # No keyboard, no loop: power off and let the human unplug the
         # medium.  Booting the installer again would erase the same disk.

@@ -42,6 +42,7 @@ work=${LINUXLIT_DIR:-"$root/.linuxLIT"}
 rootfs="$work/rootfs"
 cache="$work/cache"
 prefix="$rootfs/opt/miniconda3"
+lit_medium=${LIT_MEDIUM:-0}
 url=${MINICONDA_URL:-https://mirror.sysu.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh}
 installer="$cache/Miniconda3-latest-Linux-x86_64.sh"
 
@@ -398,6 +399,42 @@ if grep -q '^CONFIG_MODULES=y' "$kernel_src/.config"; then
 fi
 install -D -m 0644 "$kernel_src/arch/x86/boot/bzImage" \
     "$rootfs/opt/lit/vmlinuz-$kver"
+
+# --- build medium: the machine compiles its own kernel ----------------
+# LIT_MEDIUM=1 turns the ISO into a self-build medium: it carries the
+# x86_64 toolchain, the upstream kernel source, the repo, and
+# build-target.sh.  lit.build=1 on the target scans that machine,
+# compiles its own kernel, installs P1/P2, and reboots.
+if [ "$lit_medium" = 1 ]; then
+    say "build medium: installing the on-target toolchain"
+    for t in /usr/bin/gcc /usr/bin/make /usr/bin/as /usr/bin/ld \
+             /usr/bin/ar /usr/bin/nm /usr/bin/objcopy /usr/bin/objdump \
+             /usr/bin/readelf /usr/bin/strip /usr/bin/ranlib \
+             /usr/bin/flex /usr/bin/bison /usr/bin/bc /usr/bin/perl \
+             /usr/bin/pkg-config /usr/bin/lspci /usr/bin/lsusb; do
+        copy_tool "$t"
+    done
+    gcc_dir=$(gcc -print-libgcc-file-name | xargs dirname)
+    if [ -d "$gcc_dir" ]; then
+        mkdir -p "$rootfs$gcc_dir"
+        cp -a "$gcc_dir/." "$rootfs$gcc_dir/"
+    fi
+    gcc_inc=$(gcc -print-file-name=include)
+    if [ -d "$gcc_inc" ]; then
+        mkdir -p "$rootfs$gcc_inc"
+        cp -a "$gcc_inc/." "$rootfs$gcc_inc/"
+    fi
+    for h in /usr/include/libelf.h /usr/include/gelf.h /usr/include/openssl; do
+        [ -e "$h" ] || continue
+        mkdir -p "$rootfs$(dirname "$h")"
+        cp -a "$h" "$rootfs$h"
+    done
+    install -m 0755 "$here/build-target.sh" "$rootfs/opt/lit/build-target.sh"
+    install -m 0644 "$here/kernel.config" "$rootfs/opt/lit/kernel.config"
+    say "build medium: copying the upstream kernel source (this is large)"
+    mkdir -p "$rootfs/opt/lit/linux"
+    rsync -a --delete "$kernel_src/" "$rootfs/opt/lit/linux/"
+fi
 
 # --- the second idiot: C init, Python world/install, C engine -------
 say "assembling the second idiot: C init, Python world/install, C engine"

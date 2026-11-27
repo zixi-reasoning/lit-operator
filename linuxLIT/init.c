@@ -28,6 +28,7 @@
 #define PYTHON  "/opt/miniconda3/bin/python"
 #define INSTALL "/opt/lit/install.py"
 #define WORLD   "/opt/lit/world.py"
+#define BUILD   "/opt/lit/build-target.sh"
 
 static char cmdline[4096];
 
@@ -296,6 +297,18 @@ static void exec_world(void)
     _exit(127);
 }
 
+/* Build mode: this machine scans itself, compiles its own kernel, then
+ * installs the result on P1/P2 and reboots into it. */
+static void exec_build(void)
+{
+    setenv("LIT_BUILD", "1", 1);
+    execl("/bin/sh", "sh", BUILD, NULL);
+    printf("lit-init: cannot exec the on-target build: %s\n",
+           strerror(errno));
+    fflush(stdout);
+    _exit(127);
+}
+
 /* Optional: run the C engine directly with a bytecode program. */
 static void exec_c_engine(const char *prog, int python_code)
 {
@@ -311,7 +324,7 @@ static void exec_c_engine(const char *prog, int python_code)
 
 int main(void)
 {
-    char target[256], root[512], prog[512];
+    char target[256], root[512], prog[512], build[16];
 
     setenv("PATH",
            "/opt/miniconda3/bin:/opt/hermes/hermes-agent:"
@@ -333,6 +346,11 @@ int main(void)
     if (karg("lit.install", target, sizeof(target))) {
         say("install mode: Python controls the disk install");
         exec_installer(target);
+    }
+
+    if (karg("lit.build", build, sizeof(build))) {
+        say("build mode: scan this machine, compile its kernel, install, reboot");
+        exec_build();
     }
 
     if (!getenv("LIT_ROOTED") &&
