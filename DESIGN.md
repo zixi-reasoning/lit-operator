@@ -32,27 +32,22 @@ LIT 的计算语义不依赖特定处理器品牌。不同硬件平台可以实�
              Lit
                  │
        ┌─────────┴─────────┐
-       │   第三层：LIT     │
+       │  第三层：LIT C     │
        │                   │
-       │    LIT Machine    │
-       │   C 原生算子库    │
-       │                   │
-       │    广播并行       │
-       │    VF 动态图      │
-       │    汉明归约       │
+       │   LIT Machine     │
+       │  VF 动态图/汉明    │
+       │  lit flat F^64    │
+       │  字节码 VM         │
        ├───────────────────┤
-       │  第二层：Python   │
+       │  第二层：Python 世界│
        │                   │
-       │     Miniconda     │
-       │      CPython      │
-       │    对象与缓冲区    │
-       │    字节码执行接口  │
+       │  world.py / install│
+       │  Python 控制安装    │
+       │  调用 C 引擎 litc  │
        ├───────────────────┤
-       │ 第一层：Lit      │
-       │                   │
-       │   极简用户空间     │
-       │   Linux ABI       │
-       │   原生系统调用     │
+       │  第一层：C init +  │
+       │  Linux ABI         │
+       │  原生系统调用       │
        └─────────┬─────────┘
                  │
             Linux Kernel
@@ -62,27 +57,27 @@ LIT 的计算语义不依赖特定处理器品牌。不同硬件平台可以实�
         x86-64 / AArch64
 ```
 
-第一层负责提供必要的系统运行条件，包括进程、内存映射、文件描述符、线程、时钟和硬件设备访问。该层不承担 LIT 的计算语义。
+第一层是 C `/init` + Linux ABI：进程、内存映射、文件描述符、时钟、设备；init 是 C，它负责挂载、early switch-root，然后进入 Python（install.py 装盘，或 world.py 系统世界）。Miniconda 是 Python 运行时，不是 LIT 接口。
 
-第二层提供 Python 语言环境。Miniconda 主要用于环境部署与依赖管理，并不需要作为独立的常驻守护进程。实际计算任务由 CPython 解释器进程承载。
+第二层是 Python 世界：`world.py` / `install.py`。Python 控制控制台和磁盘安装，也可以在需要 LIT 计算时调用 C 引擎 `litc`。没有 Python LIT 接口。
 
-第三层是 LIT Machine。它通过原生扩展模块进入 Python 进程，并调用编译后的 C 算子执行计算。
+第三层是 LIT C Machine：`lit_core.h` / `litc`，VF 动态图、严格小于汉明、lit flat 的 F^64、字节码 VM；没有 CPython。`litc --python` 摄入 Python 16 位 code unit 流，但它是 VF 状态路径，不是 CPython 语义解释器。
 
-三层之间不需要通过网络协议或完整设备模拟器通信，能够在同一个用户进程地址空间中进行函数调用与数据交换。
+三层之间在同一进程地址空间内直接函数调用；没有网络协议、没有设备模拟器、没有 CM，也没有 Python 胶水。
 
 ### 两个傻子：物理字节码与高级字节码
 
 第一个傻子是经典现代 CPU：64 位指令、32 位立即数/指令字段；所有操作系统都在它上面跑；它把一切拆成 64 位的加加减减。Python 要先把程序变成它能理解的低级字节码，所以慢到秒级。
 
-第二个傻子是 LIT：只懂 Python 编译出来的巨大型字节码。Python 可以把整个函数对象、程序对象、整个程序（QEMU 被实例化后的 16 位 code unit 也是）变成字节码；LIT 在 64 位符号、65 步 strict-less 上界内把它穷出来，并且能并行（cluster 广播）。它是万能字节码傻子。
+第二个傻子是 LIT：只懂 Python 编译出来的巨大型字节码。Python 可以把整个函数对象、程序对象、整个程序（任何 16 位 code unit 流也是）变成字节码；LIT 在 64 位符号、65 步 strict-less 上界内把它穷出来，并且能并行（cluster 广播）。它是万能字节码傻子。
 
-分工：LIT 执行高级字节码；CPU 通过 Linux 内核执行 LIT 的低级字节码。CPU 驱动 Linux 内核；内核是第一层算子层；上面只有一个 ABI 用户态 `/init` + `/lit`（第二个傻子）；QEMU 只是 guest 的机器。两个傻子配合就是指令怪物：CPU 的墙钟时间下降，LIT 的 64 倍速 apply（lit flat 的 6 项图序列 F^64）把高级程序压成一次 apply；高性能计算不必上显卡。
+分工：LIT 执行高级字节码；CPU 通过 Linux 内核执行 LIT 的低级字节码。CPU 驱动 Linux 内核；内核是第一层算子层；上面是 C `/init` + Python 世界 + C 引擎。LIT 的接口只有 C：`lit_core.h` / `lit_core.c` 是代数核心，没有 CPython 依赖；`litc` 是纯 C 引擎（LIT 字节码，或 `--python` 摄入 Python 16 位 code unit）。init 是 C，它进入 Python 世界；Python 控制系统/安装，并在需要时调用 `litc`。没有 Python LIT 接口，没有 QEMU，没有 guest。两个傻子配合就是指令怪物：CPU 的墙钟时间下降，LIT 的 64 倍速 apply（lit flat 的 6 项图序列 F^64）把高级程序压成一次 apply；高性能计算不必上显卡。
 
 这不是苹果独占：任何 x86 Linux 内核（upstream stable/master，或 `KERNEL_SRC`）拉下来，装上 LIT 算子、开一个用户态，第二个傻子就位；操作水平是苹果标准（KISS、傻瓜接口），不是苹果硬件。
 
 **林纳斯的内核一行都不要改。** Linux 负责把用户态程序分发到所有物理设备、榨干硬件（林纳斯传信算法）；这一层已经玩了三十多年，不要去挑战。LIT 是代数处理器：VF 图 + strict-less 汉明 + 65 步 + lit flat 的 F^64 64× apply。产品宣纸就是：在 Linus 的内核上跑我们的代数结构，1+1>3、1+1>英伟达；墙钟绝对时间是唯一裁判。CPU 不是傻子——它是图灵机，GPU 也要过 CPU；显卡再快，CPU 跟不上也没用。
 
-CPU 是主板调度器，所有物理设备都过它；CUDA GPU 可以插，CPU + GPU 1+1 打更大的；但 CPU 降频，整个主板和 wall-clock 都跟不上。LIT 的代数结构用物理晶振/石英/强钟（`CLOCK_MONOTONIC` 的 `_clock_word`）来 tick，不用 QEMU 的内部时钟；feed 时 QEMU 是 `-S` 暂停的，宿主在原地 tick guest RAM。
+CPU 是主板调度器，所有物理设备都过它；CUDA GPU 可以插，CPU + GPU 1+1 打更大的；但 CPU 降频，整个主板和 wall-clock 都跟不上。LIT 的代数结构用物理晶振/石英/强钟（`CLOCK_MONOTONIC` 的 `_clock_word`）来 tick，不用任何模拟器的内部时钟；C init 进入 Python 世界，Python 拥有根文件系统，`litc` 是它调用的 C 引擎。
 
 ## 三、Python 执行入口
 
@@ -254,38 +249,35 @@ Lit 支持两类主要部署场景。
 
 ```text
 p1  1 GiB vfat   LITEFI     EFI 系统分区（GRUB，回退路径 BOOTX64.EFI）
-p2  固定 ext4    LITROOT    LIT 根（极简用户空间、Python、LIT、上游内核、
-                            启动 initramfs、guest 镜像）
-p3  其余 raw     LITGUEST   唯一交给 QEMU 的整块 SATA/AHCI 盘
+p2  其余 ext4    LITROOT    LIT 根（极简用户空间、Python、LIT、上游内核、
+                            启动 initramfs）
 ```
 
-U 盘就是一次性登陆艇：ISO 只带内核和 LIT 怪兽（rootfs ≈1.3G，ISO ≈2G），不把宿主的 P3 尺寸烘进介质。装到宿主机后，P1/P2 很小，P3 = 宿主整盘剩余（1TB、800TB 都一样）；`stub.sh --disk` 才生成自含的成品系统盘（P3 按 `--system-size`）。
+没有 P3，没有 LITGUEST，没有 guest 镜像。U 盘就是一次性登陆艇：ISO 只带内核和 C LIT 引擎（lit_core + /lit + litc），不把宿主盘尺寸烘进介质。装到宿主机后，P1/P2 就是全部；C 引擎拥有 P2 文件系统。
 
-P1/P2 是隐藏的 LIT 领地；P3 不格式化、不挂载，作为一整块 AHCI/SATA 盘交给 QEMU。guest 安装器只看到 P3，可以自己分区、格式化、装系统；它看不到 P1/P2，也看不到系统盘全貌。只有根暴露文件存在时，P2 才以只读 SATA 整盘附加给 QEMU，并把 lit-operator 窗口追加到冻结 feed；默认不暴露。
+安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。安装 GRUB 后只有一个 `Run LIT` 入口（默认 0），ISO 另有 install/live 双入口。ISO 安装入口带 `lit.install.erase=1`：无键盘、自动选唯一候选盘并擦盘，装完关机提示拔盘（避免再次启动安装器重复擦同一块盘）；手动 `lit.install` 仍需键入 `ERASE`。写入只发生一次。磁盘上没有 qcow2、没有 guest 盘、没有 QEMU。
 
-安装器从同一份 rootfs 生成启动 initramfs，因此磁盘与镜像由构造保持一致。安装 GRUB 后有 `Run LIT`（默认 0）和（存在 guest 镜像时）`Install guest OS in QEMU`；ISO 另有 install/live 双入口。ISO 安装入口带 `lit.install.erase=1`：无键盘、自动选唯一候选盘并擦盘，装完关机提示拔盘（避免再次启动安装器重复擦同一块盘）；手动 `lit.install` 仍需键入 `ERASE`。写入只发生一次。磁盘上没有 qcow2，也没有 `/var/lit/LITFS9.img`：guest 盘就是 P3 分区本身。
-
-启动输入不被 PID 1 读取：`/init` 忽略终止类信号，内核参数带 `sysrq=0`；guest 的串口控制台由 QEMU 子进程继承。开机按键不能离开 nanny。
+启动入口是 C `/init`：内核把机器交给 init，init 挂载、early switch-root，然后进入 Python 世界（install.py 装盘，或 world.py 系统世界）；Python 需要 LIT 计算时调用 `litc`（C）。`lit.program` 可让 init 直接启动 C 引擎。`sysrq=0` 仍保留为内核安全参数。
 
 这里的裸机部署指系统直接运行在物理主机上，不经过额外整机虚拟化。它仍然使用 Linux 内核，而非脱离操作系统运行。
 
-### 上游内核与物理映射
+### 上游内核与 C init/Python 世界
 
-产品内核来自 upstream Linux，而不是 Fedora/Debian/Ubuntu 的内核：`build.sh` 拉最新 stable 或 Linus 的 master 夜更（也可用 `KERNEL_SRC` 指向已有源码树），用 `linuxLIT/kernel.config` 最小片段编译 `bzImage` 和模块，写入 `build/kver`。构建机或构建容器只提供 gcc/make、GRUB、QEMU 工具链；不复制发行版内核、config、补丁或 `/lib/modules`。
+产品内核来自 upstream Linux，而不是 Fedora/Debian/Ubuntu 的内核：`build.sh` 拉最新 stable 或 Linus 的 master 夜更（也可用 `KERNEL_SRC` 指向已有源码树），用 `linuxLIT/kernel.config` 最小片段编译 `bzImage`，写入 `build/kver`。构建机或构建容器只提供 gcc/make、GRUB、xorriso 工具链；不复制发行版内核、config、补丁或 `/lib/modules`。
 
-构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品仍然是 upstream Linux + Miniconda + QEMU + LIT；容器里的 Debian 不会被复制进产品。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。64G U 盘的系统盘大小由 `--system-size` 或闪存盘自动决定。
+构建可以完全在 macOS 上完成：`stub.sh` 在 Linux x86_64 上原生构建，或在 macOS/ARM 上用 Docker/Podman 跑一个 Debian `linux/amd64` 构建容器（`linuxLIT/Containerfile`）。容器只是工具链，产品是 upstream Linux + C 核心（`lit_core.h`）+ `litc` + C init + Python 世界（world.py/install.py）；没有 Python LIT 接口。容器里的 Debian 不会被复制进产品，产品里没有 QEMU。内核源码拉到 `.linuxLIT/linux`（`KERNEL_REF=stable|master`，或 `KERNEL_SRC`）；容器构建默认 `LIT_MARCH=x86-64-v3`，i3 用 `x86-64-v2`，R9 上原生构建用 `-march=native`。
 
-物理映射：P3 通过 AHCI/SATA 作为整块盘交给 QEMU；根暴露时 P2 作为只读整盘。guest 始终全模拟：TCG `-cpu max`，每个设备都是 QEMU 自己的模型，guest 和安装器都走串口控制台（`-display none -serial stdio`）；没有 VFIO、没有物理设备直通、没有 IOMMU group。唯一隔离是磁盘——guest 只看到 LITGUEST 整盘。`Run LIT` 在 LITGUEST 还是空盘时直接启动安装介质，装完后同一入口启动 guest；feed 是诊断路径，产品菜单不含 feed 项。不做 9p/virtiofs 文件共享，不做第二套计算引擎。
+没有 P3/guest/QEMU 物理映射：P2 是 LIT 的 ext4 文件系统；P1 是 ESP。`Run LIT` 启动 C init -> Python 世界；没有 feed 路径、没有 TCG 控制台、没有 VFIO/IOMMU/guest 指令解码。LIT 计算引擎只有 C 核心（litc）。
 
-内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面只有一个 ABI 用户态 `/init` + `/lit`，负责把 LIT 这个赛博字节码大怪物跑起来，QEMU 只是 guest 的机器。不接不必要的外设，不复制发行版包装；guest 的 Arch/Alpine 与宿主无关，P3 是 OS-agnostic 的整盘。`stub.sh` 可以把整条苹果流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 64G U 盘，R9 上量 ns。
+内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面的入口是 C `/init`，它进入 Python 世界；LIT 接口是 C（`lit_core.h` / `litc`）。Python 控制系统和安装，需要 LIT 计算时调用 `litc`。没有 QEMU，没有 guest。`stub.sh` 可以把整条流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 U 盘，R9 上量 ns。
 
 ### CPU-first 与教育民主化
 
-LIT 的默认部署是用户现有 CPU + 内存：不要求 CUDA/GPU/远程，i3 也应能跑出效果。第一台硬件门禁是 i3 级别机器，不是 R9。能在 CPU 上跑就绝不上 GPU；用现有内存玩现有规模。guest 大小跟随 `MemTotal`，扩展用 `-march=native` 在目标机上构建；跨机时显式 `LIT_MARCH=x86-64-v2`（SSE4.2 下限）或 `x86-64-v3`（AVX2）。安装器 QEMU 内存跟随宿主而不是硬编码服务器规格。guest 全模拟，不需要 KVM/VFIO/IOMMU。64×64 算子、每核一个算子、还是下到寄存器调度，是后续的工程优化（整数/线性规划/约束回归），不是新的数学核心。数学武器已经存在：VF 整数格迭代 + 状态空间迭代；产品要做的是把它变成人人可用的教育工具。
+LIT 的默认部署是用户现有 CPU + 内存：不要求 CUDA/GPU/远程，i3 也应能跑出效果。第一台硬件门禁是 i3 级别机器，不是 R9。能在 CPU 上跑就绝不上 GPU；用现有内存玩现有规模。宿主工作集跟随 `MemTotal`，扩展/宿主用 `-march=native` 在目标机上构建；跨机时显式 `LIT_MARCH=x86-64-v2`（SSE4.2 下限）或 `x86-64-v3`（AVX2）。64×64 算子、每核一个算子、还是下到寄存器调度，是后续的工程优化（整数/线性规划/约束回归），不是新的数学核心。数学武器已经存在：VF 整数格迭代 + 状态空间迭代；产品要做的是把它变成人人可用的教育工具。
 
-内存路径也按第一性原理：guest RAM 就是状态，`ring_tick` 直接在其 mmap 上倒序原地走，结果留在内存，成本 G 而不是 2G；`lit.feed.compact=1` 只是保留旧的 RAM+BIOS/ROM+operator 平铺窗口做对比。未来把乘+popcount 放进内存 bank/近内存（PIM/SRAM CIM）时，VF 和 strict-less 语义不变，CPU 只发 tick、收 `d`。
+内存路径也按第一性原理：VF 状态就在 uint64 数组里；`ring_tick` 可对调用方提供的 mmap 原地倒序走，结果留在内存，成本 G 而不是 2G。未来把乘+popcount 放进内存 bank/近内存（PIM/SRAM CIM）时，VF 和 strict-less 语义不变，CPU 只发 tick、收 `d`。
 
-测试面板也不自己画：feed 诊断（产品菜单不含 feed 项）的 `lit.feed.panel=1` 让 PID 1 直接拉起 htop/top。`lit` 的通用入口是 `lit.operator`（callable/code/bytes/ELF/PID）；`lit /usr/bin/htop` 把 htop 当数据喂给算子，最多走 L+1 步（16 位字节码 17 步，64 位整程序 65 步）就在 d=0 停机。没有 per-program 接口，没有额外 UI 代码，没有额外依赖。
+`litc` 是通用入口：LIT 字节码，或 `--python` 摄入 Python 16 位 code unit 流；最多走 L+1 步（16 位字节码 17 步，64 位整程序 65 步）就在 d=0 停机。没有 per-program 接口，没有 Python API，没有额外 UI 代码，没有额外依赖。
 
 ### 计算加速服务
 

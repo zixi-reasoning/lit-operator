@@ -11,27 +11,25 @@
 # fragment.  The build host's distro supplies only gcc/make; no distro
 # kernel, config, or patches are copied into the product.
 #
-# The second idiot is LIT, the universal bytecode idiot.  It executes
-# Python's high-level bytecode: Python turns a whole callable/code/bytes
-# object, an ELF, a live PID, even QEMU's 16-bit code units into
-# bytecode, and LIT grinds it out over 64-bit symbols in <=65
-# strict-less steps, broadcast across parallel clusters.  lit flat gives
-# the 64x apply: the 6-item graph sequence F^2..F^64.  Its userland is
-# the only ABI above the kernel: Miniconda + CPython + the lit
-# extension, with /init (PID 1) + /lit; there is no busybox, no dnf5
-# and no distribution.
+# The second idiot is LIT, the universal bytecode idiot.  The C core
+# (lit_core.c, interface lit_core.h) has no CPython dependency: any
+# frontend that emits LIT bytecode can drive it, and `litc` does exactly
+# that with no libpython.  `litc --python` ingests raw Python 16-bit
+# code units into the same VF machine; there is no CPython interface.
+# LIT grinds the bytecode over 64-bit symbols in <=65 strict-less steps,
+# broadcast across parallel clusters; lit flat is the 6-item graph
+# sequence F^2..F^64.
 #
 # build.sh assembles the two idiots: it pulls, configures and makes the
-# first idiot (the upstream Linux kernel), installs the second idiot
-# (Miniconda + /init + /lit + QEMU + lit), and packs the install
+# first idiot (the upstream Linux kernel), builds the C core, the
+# `/lit` dispatcher, and the C-only `litc`, and packs the install
 # initramfs:
 #   build/linuxlit-install-$kver.img  the whole rootfs, the upstream
 #       kernel, install.py, and the partition/mkfs/rsync/GRUB tools.
-#       The installer writes P1 ESP / P2 LITROOT / P3 LITGUEST; P3 is the
-#       one raw whole disk exposed to QEMU.
+#       The installer writes P1 ESP + P2 LITROOT; the C engine owns P2.
 #
-# The only storage is LITGUEST, a raw partition; never a qcow2 and never a
-# host filesystem share.
+# There is no guest disk and no guest image; the only storage is LITROOT,
+# the ext4 filesystem the native Python host drives.
 #
 # Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
 # KERNEL_SRC) plus the LIT userland is enough; the operation level is
@@ -68,9 +66,10 @@ if [ ! -x "$prefix/bin/python" ]; then
     bash "$installer" -b -p "$prefix" >/dev/null
 fi
 # The package cache is not part of the runtime, but it is also the
-# hardlink source for the base environment: do not rm it.  The rootfs is
-# Miniconda + CPython + lit and the glibc the interpreter needs; there is
-# no distribution, no shell, no init system.
+# hardlink source for the base environment: do not rm it.  Miniconda is
+# the Python runtime for the world/installer; init is C, and the LIT
+# interface/engine is C (lit_core + litc).  There is no distribution,
+# no shell, no init system.
 py="$prefix/bin/python"
 say "second idiot python: $("$py" -c 'import platform; print(platform.python_version())')"
 
@@ -118,9 +117,8 @@ copy_tool() {
 
 copy_runtime_deps "$py"
 
-# glibc iconv needs its gconv modules: QEMU's curses backend converts the
-# VGA font from CP437 and fails ("Could not convert font glyphs") when the
-# modules are missing.  They are not shared libraries, so ldd never sees
+# glibc iconv needs its gconv modules for locale/UTF-8 conversion in the
+# native Python host.  They are not shared libraries, so ldd never sees
 # them.
 for d in /usr/lib/x86_64-linux-gnu/gconv /usr/lib/gconv /usr/lib64/gconv; do
     [ -d "$d" ] || continue
@@ -141,44 +139,28 @@ if [ ! -e "$rootfs/var/run" ] && [ ! -L "$rootfs/var/run" ]; then
     ln -s ../run "$rootfs/var/run"
 fi
 
-# Build the extension with the Miniconda Python's headers.  A CPython
-# extension is not linked against libpython on Linux; the interpreter
-# resolves the module's symbols.
-inc=$("$py" -c 'import sysconfig; print(sysconfig.get_paths()["include"])')
-suffix=$("$py" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')
-mkdir -p "$rootfs/opt/lit/lit"
+# The C core is the interface.  There is no CPython extension, no
+# adapter, and no Python package in the product; the Miniconda runtime
+# below remains only for the /init + install.py boot nanny.
+mkdir -p "$rootfs/usr/bin"
 march=${LIT_MARCH:-native}
-say "second idiot: building lit$suffix (march=$march)"
-gcc -O3 -march="$march" -std=c11 -fPIC -shared -fopenmp -I"$inc" \
-    -o "$rootfs/opt/lit/lit/_lit$suffix" "$root/lit/_lit.c"
-copy_runtime_deps "$rootfs/opt/lit/lit/_lit$suffix"
-cp "$root/lit/"*.py "$rootfs/opt/lit/lit/"
-if [ -f "$root/demo.py" ]; then
-    cp "$root/demo.py" "$rootfs/opt/lit/"
-else
-    rm -f "$rootfs/opt/lit/demo.py"
-fi
-if [ -d "$root/lab" ]; then
-    rm -rf "$rootfs/opt/lit/lab"
-    mkdir -p "$rootfs/opt/lit/lab"
-    cp "$root/lab/"*.py "$rootfs/opt/lit/lab/"
-    [ -f "$root/lab/README.md" ] && cp "$root/lab/README.md" "$rootfs/opt/lit/lab/"
-else
-    rm -rf "$rootfs/opt/lit/lab"
-fi
+say "second idiot: building the C core (march=$march)"
+gcc -O3 -march="$march" -std=c11 -fPIC -fopenmp \
+    -c "$root/lit/lit_core.c" -o "$work/lit_core.o"
 
-# The guest OS image the user dropped in img/ is staged on the LIT root.
-# It is not the host system; it is what QEMU will install/run on P3.
-if [ -n "${GUEST_IMAGE:-}" ]; then
-    [ -f "$GUEST_IMAGE" ] || { say "missing GUEST_IMAGE: $GUEST_IMAGE"; exit 1; }
-    cp -f "$GUEST_IMAGE" "$rootfs/opt/lit/guest.img"
-    say "QEMU guest image: $rootfs/opt/lit/guest.img ($(du -h "$GUEST_IMAGE" | cut -f1))"
-else
-    rm -f "$rootfs/opt/lit/guest.img"
-fi
+say "second idiot: building the C dispatcher /lit (no CPython)"
+gcc -O2 -std=c11 -o "$rootfs/lit" "$root/lit/main.c"
+copy_runtime_deps "$rootfs/lit"
 
-# The guest disk is a raw partition (LITGUEST), not a file; the installer
-# creates it on the target disk.  Nothing is preallocated here.
+say "second idiot: building litc (C-only LIT/Python-code-unit engine)"
+gcc -O3 -march="$march" -std=c11 -fPIC -fopenmp \
+    -c "$root/lit/litc.c" -o "$work/litc.o"
+gcc -fopenmp -o "$rootfs/usr/bin/litc" "$work/litc.o" "$work/lit_core.o" -lm
+copy_runtime_deps "$rootfs/usr/bin/litc"
+
+# No Python package, no _lit.so, no lit-python: the C engine is the
+# only LIT interface.  Miniconda is boot/install plumbing, not a LIT
+# interface.
 
 say "second idiot rootfs: $rootfs ($(du -sh "$rootfs" | cut -f1))"
 
@@ -304,12 +286,13 @@ fi
 install -D -m 0644 "$kernel_src/arch/x86/boot/bzImage" \
     "$rootfs/opt/lit/vmlinuz-$kver"
 
-# --- the second idiot: installer, init, source tree -------------------
-say "assembling the second idiot: installer, /init, /lit"
+# --- the second idiot: C init, Python world/install, C engine -------
+say "assembling the second idiot: C init, Python world/install, C engine"
 install -m 0755 "$here/install.py" "$rootfs/opt/lit/install.py"
-install -m 0755 "$here/init" "$rootfs/init"
-install -m 0755 "$here/lit" "$rootfs/lit"
-install -m 0644 "$here/litstartup.py" "$rootfs/opt/lit/litstartup.py"
+install -m 0644 "$here/world.py" "$rootfs/opt/lit/world.py"
+say "compiling the C init (PID 1: mount, switch-root, enter Python)"
+gcc -O2 -std=c11 -o "$rootfs/init" "$here/init.c"
+copy_runtime_deps "$rootfs/init"
 
 # The installed machine keeps the source tree at /opt/lit/repo so the
 # system on the disk is inspectable without any other machine.
@@ -325,7 +308,7 @@ rsync -a --delete \
 # The kernel is upstream; its modules are already in $rootfs/lib/modules.
 # The list is generated against that tree, not against the build host's
 # running kernel.  Built-ins need no entry; finit_module gets the rest.
-mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 virtio_pci virtio_blk ext4 vfat efivarfs"}
+mods=${LIT_MODULES:-"nvme ahci sd_mod usb_storage uas xhci_pci usbhid hid_generic i2c_hid i2c_hid_acpi atkbd i8042 ext4 vfat efivarfs"}
 
 say "first idiot: collecting modules from the upstream tree"
 mkdir -p "$rootfs/opt/lit"
@@ -336,27 +319,6 @@ for m in $mods; do
 done | awk '!seen[$0]++' >"$work/modules.list"
 cp "$work/modules.list" "$rootfs/opt/lit/modules.list"
 say "first idiot modules: $(wc -l < "$work/modules.list") entries"
-
-# QEMU is the device/memory/ABI shell: fully emulated (TCG), the guest's
-# machine; the nanny can freeze it for the LIT feed.  SeaBIOS only.
-if [ "${LIT_QEMU:-1}" = 1 ] && [ -x /usr/bin/qemu-system-x86_64 ]; then
-    say "second idiot: installing qemu-system-x86_64 (the guest's machine)"
-    mkdir -p "$rootfs/usr/bin" "$rootfs/usr/share"
-    install -m 0755 /usr/bin/qemu-system-x86_64 \
-        "$rootfs/usr/bin/qemu-system-x86_64"
-    copy_runtime_deps /usr/bin/qemu-system-x86_64
-    for d in /usr/share/qemu /usr/share/seabios /usr/lib64/qemu \
-             /usr/lib/x86_64-linux-gnu/qemu; do
-        [ -d "$d" ] || continue
-        rm -rf "$rootfs$d"
-        mkdir -p "$(dirname "$rootfs$d")"
-        cp -a "$d" "$rootfs$d"
-    done
-    [ -f "$rootfs/usr/share/seabios/bios-256k.bin" ] || {
-        say "missing SeaBIOS (seabios-bin); the nanny cannot boot the guest"
-        exit 1
-    }
-fi
 
 # --- the install initramfs --------------------------------------------
 bootout=${BOOT_OUT:-"$root/build/linuxlit-install-$kver.img"}
@@ -371,7 +333,6 @@ mkdir -p "$(dirname "$bootout")"
         zstd -12 -T0 -q -f -o "$bootout"
 )
 say "install initramfs (both idiots): $bootout ($(du -h "$bootout" | cut -f1))"
-say "next: assemble the two idiots into the ISO or the system disk:"
+say "next: assemble the two idiots into the install/live ISO:"
 say "  ./linuxLIT/mkiso.sh     # hybrid install + live ISO (burn to USB)"
-say "  ./linuxLIT/mkdisk.sh    # raw system disk image (P1/P2/P3)"
 say "the stub is the two-idiots assembler: ./stub.sh --flash /dev/sdX"

@@ -3,7 +3,7 @@
 #
 # The product path is the self-contained system disk:
 #   ./linuxLIT/mkiso.sh    -> dd to USB -> install
-#   ./linuxLIT/mkdisk.sh   -> dd a ready P1/P2/P3 image to USB
+#   ./linuxLIT/mkiso.sh    -> dd the install/live ISO to USB
 # This script edits the running distro's GRUB and is only for the chroot
 # development loop.  It is guarded by LIT_DEV=1 and uses the upstream
 # kernel built by build.sh, never the distro kernel.
@@ -19,7 +19,7 @@ install_spec=${LIT_INSTALL:-auto}
 stamp=$(date +%Y%m%d-%H%M%S)
 
 [ "${LIT_DEV:-0}" = 1 ] || {
-    printf 'linuxLIT: dev-only; use linuxLIT/mkiso.sh + USB or mkdisk.sh\n' >&2
+    printf 'linuxLIT: dev-only; use linuxLIT/mkiso.sh + USB\n' >&2
     printf 'linuxLIT: set LIT_DEV=1 only for the chroot development loop\n' >&2
     exit 1
 }
@@ -88,4 +88,4 @@ fi
 printf 'linuxLIT: DEV installer entry installed in GRUB\n'
 printf '  kernel: %s (upstream)\n' "$kernel"
 printf '  host disk: %s; install spec: %s\n' "$disk" "$install_spec"
-printf '  product path: mkiso.sh + USB or mkdisk.sh\n'
+printf '  product path: mkiso.sh + USB\n'
