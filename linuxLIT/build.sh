@@ -184,6 +184,14 @@ gcc -O3 -march="$march" -std=c11 -fPIC -fopenmp \
 gcc -fopenmp -o "$rootfs/usr/bin/litc" "$work/litc.o" "$work/lit_core.o" -lm
 copy_runtime_deps "$rootfs/usr/bin/litc"
 
+# The clock-driven frozen runner: a LITF state is advanced by clock
+# edges (CLOCK_MONOTONIC) instead of an opcode loop.
+say "second idiot: building litclock (clock-driven frozen runner)"
+gcc -O2 -std=c11 -fopenmp -o "$rootfs/usr/bin/litclock" \
+    "$root/lit/litclock.c" "$work/lit_core.o" -lm
+copy_runtime_deps "$rootfs/usr/bin/litclock"
+install -m 0755 "$root/lit/freeze.py" "$rootfs/opt/lit/freeze.py"
+
 # The C loop that hosts the Python world: Python is embedded with
 # libpython, so /init execs this C program and Hermes runs inside it.
 say "second idiot: building litworld (C loop hosting Python)"

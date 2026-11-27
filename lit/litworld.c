@@ -203,9 +203,11 @@ static void make_view(void)
     bind_path("/opt/hermes", VIEW "/opt/hermes");
     bind_path("/opt/lit", VIEW "/opt/lit");
 
-    /* Dropbear, the SSH wire. */
+    /* Dropbear, the SSH wire, and the LIT runners. */
     mkdir_p(VIEW "/usr/sbin");
     bind_path("/usr/sbin/dropbear", VIEW "/usr/sbin/dropbear");
+    bind_path("/usr/bin/litclock", VIEW "/usr/bin/litclock");
+    bind_path("/usr/bin/litc", VIEW "/usr/bin/litc");
 
     /* Minimum /etc.  Host keys live in the view's own /etc/dropbear. */
     for (size_t i = 0; etc_files[i]; i++) {
@@ -268,6 +270,15 @@ int main(int argc, char **argv)
     (void)argv;
 
     make_view();
+
+    /* A frozen program: advance the LITF state on every clock edge; no
+     * opcode interpreter loop.  Without one, run the embedded Python
+     * world so Hermes remains available. */
+    if (access("/opt/lit/world.litf", R_OK) == 0) {
+        execl("/usr/bin/litclock", "litclock", "--hz", "1000",
+              "/opt/lit/world.litf", NULL);
+        warnx_("litclock");
+    }
 
     PyConfig_InitPythonConfig(&config);
     config.parse_argv = 0;
