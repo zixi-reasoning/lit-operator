@@ -444,21 +444,97 @@ if [ "$lit_medium" = 1 ]; then
         mkdir -p "$rootfs$gcc_inc"
         cp -a "$gcc_inc/." "$rootfs$gcc_inc/"
     fi
-    # Debian puts the real compiler in /usr/libexec/gcc/.../cc1, not in
-    # the -print-libgcc-file-name directory.  Without cc1 every gcc
-    # invocation fails and the kernel reports "this C compiler is not
-    # supported".
-    for prog in cc1 cc1plus; do
-        p=$(gcc -print-prog-name="$prog")
-        [ -f "$p" ] || continue
-        mkdir -p "$rootfs$(dirname "$p")"
-        cp -a "$p" "$rootfs$p"
+    # The gcc driver is only the front end.  Debian keeps cc1, cc1plus,
+    # collect2 and the LTO linker plugin in /usr/libexec/gcc/..., and
+    # cc1 itself needs libmpc/libmpfr/libisl.  The driver passes
+    # -fuse-linker-plugin on every link, so the plugin is required even
+    # without LTO.  Copying the driver alone leaves every compile and
+    # link broken; the kernel's compiler probe then prints nothing and
+    # reports "this C compiler is not supported".
+    libexec_dir=$(dirname "$(gcc -print-prog-name=cc1)")
+    for prog in cc1 cc1plus collect2 liblto_plugin.so; do
+        p="$libexec_dir/$prog"
+        [ -e "$p" ] || continue
+        mkdir -p "$rootfs$libexec_dir"
+        cp -aL "$p" "$rootfs$libexec_dir/$prog"
+        copy_runtime_deps "$p"
     done
-    for h in /usr/include/libelf.h /usr/include/gelf.h /usr/include/openssl; do
-        [ -e "$h" ] || continue
-        mkdir -p "$rootfs$(dirname "$h")"
-        cp -a "$h" "$rootfs$h"
+    # Compiling and linking the kernel's host programs (kconfig conf,
+    # fixdep, objtool) needs the libc development files -- crt objects,
+    # linker scripts, libc_nonshared.a -- not just the runtime sonames
+    # ldd reports.
+    for f in crt1.o Scrt1.o crti.o crtn.o libc_nonshared.a \
+             libc.so libm.so libmvec.so.1 libgcc_s.so.1 libgomp.so.1 \
+             libelf.so.1; do
+        p=$(gcc -print-file-name="$f" 2>/dev/null)
+        case "$p" in /*) ;; *) continue ;; esac
+        d=$(readlink -f "$(dirname "$p")")
+        [ -e "$d/$f" ] || continue
+        mkdir -p "$rootfs$d"
+        cp -aL "$d/$f" "$rootfs$d/$f"
+        copy_runtime_deps "$d/$f"
     done
+    # objtool links -lelf, so keep the unversioned linker name too.
+    p=$(gcc -print-file-name=libelf.so.1 2>/dev/null)
+    case "$p" in
+        /*) d=$(readlink -f "$(dirname "$p")")
+            [ -e "$rootfs$d/libelf.so.1" ] &&
+                ln -sf libelf.so.1 "$rootfs$d/libelf.so" ;;
+    esac
+    # Some linker scripts are absolute: Debian's libm.so names
+    # /lib/<multiarch>/libmvec.so.1, while the medium has a real /lib.
+    # Place the few runtime libs the scripts name in both layouts.
+    multiarch=$(gcc -print-multiarch 2>/dev/null || true)
+    dup_dirs=""
+    [ -n "$multiarch" ] && dup_dirs="/lib/$multiarch"
+    for d in /lib64 /usr/lib64; do
+        [ -d "$d" ] && dup_dirs="$dup_dirs $d"
+    done
+    for f in libmvec.so.1 libgcc_s.so.1 libgomp.so.1; do
+        p=$(gcc -print-file-name="$f" 2>/dev/null)
+        case "$p" in /*) ;; *) continue ;; esac
+        d=$(readlink -f "$(dirname "$p")")
+        [ -e "$d/$f" ] || continue
+        for dd in $dup_dirs; do
+            mkdir -p "$rootfs$dd"
+            cp -aL "$d/$f" "$rootfs$dd/$f"
+        done
+    done
+    # Host programs include <stdio.h> and <libelf.h>; the medium needs
+    # the development headers, not just the runtime libraries.
+    if [ -d /usr/include ]; then
+        mkdir -p "$rootfs/usr/include"
+        cp -a /usr/include/. "$rootfs/usr/include/"
+    fi
+    # Preflight inside the medium rootfs: run the kernel's own compiler
+    # probe, then a full compile/link/run with libelf and OpenMP.  This
+    # catches a half-copied toolchain at build time instead of after a
+    # reflash.
+    if [ "$(id -u)" = 0 ] && [ "$(uname -m)" = x86_64 ] && [ -d "$rootfs/tmp" ]; then
+        mkdir -p "$rootfs/dev"
+        made_null=0
+        if [ ! -e "$rootfs/dev/null" ]; then
+            mknod -m 666 "$rootfs/dev/null" c 1 3 2>/dev/null && made_null=1 || true
+        fi
+        if [ -e "$rootfs/dev/null" ] && chroot "$rootfs" /bin/true >/dev/null 2>&1; then
+            cat >"$rootfs/tmp/lit-cc-check.c" <<'EOF'
+#include <libelf.h>
+int main(void) { elf_version(EV_CURRENT); return 0; }
+EOF
+            if chroot "$rootfs" /usr/bin/gcc -E -x c /dev/null >/dev/null 2>&1 &&
+               chroot "$rootfs" /usr/bin/gcc -fopenmp -o /tmp/lit-cc-check \
+                   /tmp/lit-cc-check.c -lelf >/dev/null 2>&1 &&
+               chroot "$rootfs" /tmp/lit-cc-check >/dev/null 2>&1; then
+                say "build medium: gcc preflight passed (preprocess, compile, link, run)"
+            else
+                die "build medium: gcc preflight failed; the on-target build would fail"
+            fi
+            rm -f "$rootfs/tmp/lit-cc-check" "$rootfs/tmp/lit-cc-check.c"
+        else
+            say "build medium: skipping the gcc preflight (chroot unavailable)"
+        fi
+        [ "$made_null" = 1 ] && rm -f "$rootfs/dev/null"
+    fi
     install -m 0755 "$here/build-target.sh" "$rootfs/opt/lit/build-target.sh"
     install -m 0644 "$here/kernel.config" "$rootfs/opt/lit/kernel.config"
     say "build medium: copying the upstream kernel source (this is large)"
