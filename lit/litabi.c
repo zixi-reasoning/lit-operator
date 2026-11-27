@@ -132,6 +132,7 @@ static PyObject *abi_code_units(PyObject *self, PyObject *obj)
 static PyObject *abi_run(PyObject *self, PyObject *args)
 {
     PyObject *seq, *fast = NULL, *result = NULL, *dist = NULL;
+    PyObject *callback = NULL;
     unsigned hz = 1000;
     unsigned long long max_ticks = 0;
     uint64_t *state = NULL, *gain = NULL, *weight = NULL;
@@ -141,7 +142,16 @@ static PyObject *abi_run(PyObject *self, PyObject *args)
     int halted = 0, ready = 0;
 
     (void)self;
-    if (!PyArg_ParseTuple(args, "O|IK", &seq, &hz, &max_ticks)) {
+    if (!PyArg_ParseTuple(args, "O|IKO", &seq, &hz, &max_ticks,
+                          &callback)) {
+        return NULL;
+    }
+    if (callback == Py_None) {
+        callback = NULL;
+    }
+    if (callback && !PyCallable_Check(callback)) {
+        PyErr_SetString(PyExc_TypeError,
+                        "litabi.run: frame callback must be callable");
         return NULL;
     }
     fast = PySequence_Fast(seq, "litabi.run: sequence of code units");
@@ -189,6 +199,35 @@ static PyObject *abi_run(PyObject *self, PyObject *args)
          max_ticks == 0 || t < max_ticks; t++) {
         wait_tick();
         lit_machine_step(&m);
+        if (callback) {
+            PyObject *frame = PyList_New(n);
+            PyObject *dist_obj = PyLong_FromUnsignedLongLong(m.dist[0]);
+            PyObject *args3, *ret;
+            if (!frame || !dist_obj) {
+                Py_XDECREF(frame);
+                Py_XDECREF(dist_obj);
+                goto out;
+            }
+            for (Py_ssize_t i = 0; i < n; i++) {
+                PyList_SET_ITEM(frame, i,
+                                PyLong_FromUnsignedLongLong(
+                                    (unsigned long long)m.V[i]));
+            }
+            args3 = Py_BuildValue("(KOO)",
+                                  (unsigned long long)tick_count, frame,
+                                  dist_obj);
+            Py_DECREF(frame);
+            Py_DECREF(dist_obj);
+            if (!args3) {
+                goto out;
+            }
+            ret = PyObject_CallObject(callback, args3);
+            Py_DECREF(args3);
+            if (!ret) {
+                goto out;
+            }
+            Py_DECREF(ret);
+        }
         if (m.dist[0] == 0) {
             halted = 1;
             break;
@@ -227,8 +266,9 @@ static PyMethodDef litabi_methods[] = {
     { "code_units", abi_code_units, METH_O,
       "Turn a code object (or co_code bytes) into 16-bit LIT units." },
     { "run", abi_run, METH_VARARGS,
-      "Advance top-level code units on the quartz clock, one F^64 tick "
-      "per edge." },
+      "run(units, hz=1000, max_ticks=0, frame_cb=None): advance the "
+      "top-level code units on the quartz clock, one F^64 tick per edge; "
+      "frame_cb(tick, state, dist) receives every frame for writeback." },
     { NULL, NULL, 0, NULL }
 };
 
