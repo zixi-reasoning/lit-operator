@@ -184,6 +184,19 @@ gcc -O3 -march="$march" -std=c11 -fPIC -fopenmp \
 gcc -fopenmp -o "$rootfs/usr/bin/litc" "$work/litc.o" "$work/lit_core.o" -lm
 copy_runtime_deps "$rootfs/usr/bin/litc"
 
+# The C loop that hosts the Python world: Python is embedded with
+# libpython, so /init execs this C program and Hermes runs inside it.
+say "second idiot: building litworld (C loop hosting Python)"
+pyver=$("$py" -c 'import sys; print("python%d.%d" % sys.version_info[:2])')
+if [ -f "$prefix/include/$pyver/Python.h" ] &&
+   [ -e "$prefix/lib/lib$pyver.so" ]; then
+    gcc -O2 -I"$prefix/include/$pyver" -L"$prefix/lib" \
+        -Wl,-rpath,/opt/miniconda3/lib \
+        -o "$rootfs/usr/bin/litworld" "$root/lit/litworld.c" -l"$pyver"
+else
+    say "second idiot: Python.h/lib$pyver not found in $prefix; litworld skipped"
+fi
+
 # No Python package, no _lit.so, no lit-python: the C engine is the
 # only LIT interface.  Miniconda is boot/install plumbing, not a LIT
 # interface.
@@ -430,7 +443,7 @@ if [ "$lit_medium" = 1 ]; then
     for t in /usr/bin/gcc /usr/bin/make /usr/bin/as /usr/bin/ld \
              /usr/bin/ar /usr/bin/nm /usr/bin/objcopy /usr/bin/objdump \
              /usr/bin/readelf /usr/bin/strip /usr/bin/ranlib \
-             /usr/bin/flex /usr/bin/bison /usr/bin/bc /usr/bin/perl \
+             /usr/bin/flex /usr/bin/bison /usr/bin/m4 /usr/bin/bc /usr/bin/perl \
              /usr/bin/pkg-config /usr/bin/lspci /usr/bin/lsusb; do
         copy_tool "$t"
     done
@@ -468,7 +481,7 @@ if [ "$lit_medium" = 1 ]; then
     # points /usr/include/<arch>/asm/* at them; without this tree every
     # <asm/errno.h> include is a dangling symlink.
     for d in "$gcc_dir" "$libexec_dir" "/usr/lib/$multiarch" \
-             /usr/lib/linux /usr/include; do
+             /usr/lib/linux /usr/include /usr/share/bison; do
         [ -d "$d" ] || continue
         mkdir -p "$rootfs$d"
         cp -a "$d/." "$rootfs$d/"

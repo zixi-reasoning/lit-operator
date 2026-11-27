@@ -286,13 +286,16 @@ static void exec_installer(const char *target)
     _exit(127);
 }
 
-/* System mode: enter the Python world. */
+/* System mode: enter the LIT C loop, which hosts the Python world.
+ * Python is embedded in the loop; Hermes runs inside it in-process. */
 static void exec_world(void)
 {
+    execl("/usr/bin/litworld", "litworld", NULL);
+    /* Fallback only: the old host-Python path. */
     setenv("PYTHONPATH", "/opt/lit", 1);
     execl(PYTHON, "python", WORLD, NULL);
     execl(PYTHON, "python", "-i", NULL);
-    printf("lit-init: cannot enter Python: %s\n", strerror(errno));
+    printf("lit-init: cannot enter the LIT world: %s\n", strerror(errno));
     fflush(stdout);
     _exit(127);
 }

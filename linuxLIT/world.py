@@ -87,6 +87,28 @@ def install(spec="auto"):
     return _install.run(spec)
 
 
+def enter_hermes():
+    """Enter Hermes inside this Python world, in the same process.
+
+    This is the path used by the C loop (litworld): Python is embedded,
+    Hermes is imported and run in-process, and no separate host Python
+    process is started.  The old main() below keeps the exec path for
+    the standalone host Python.
+    """
+    _set_env()
+    sys.path.insert(0, HERMES_HOME)
+    start_ssh()
+    show_network()
+    if not os.access(HERMES, os.X_OK):
+        print("agent: Hermes not installed; staying in the Python world",
+              flush=True)
+        return
+    print("agent: entering Hermes (--cli) in-process", flush=True)
+    sys.argv = ["hermes", "--cli"]
+    from hermes_cli.main import main as hermes_main
+    hermes_main()
+
+
 def main():
     _set_env()
     banner = (
