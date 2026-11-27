@@ -225,6 +225,25 @@ wall clock.
 Until that is done, there is no performance claim.
 After it is done, the clock is the only judge.
 
+## 12. The headless agent
+
+The box has no screen. It has one wire: Ethernet. The kernel gets an
+address by DHCP before any userland runs; C init writes the nameservers;
+the Python world starts Dropbear, prints the address on the serial
+console, and execs Hermes. SSH is the wire: `ssh root@<box>` lands in
+the agent TUI, and `ssh -t root@<box> /bin/sh` is the plain BusyBox
+shell behind it.
+
+Hermes starts from a fresh home: no Mac config, no history, no keys.
+The only identity is `SOUL.md`: be warm, be patient, never swear, match
+the user's language. The source is an upstream git checkout, so it does
+not try to build a managed runtime at boot; its dependencies live in
+the rootfs Miniconda.
+
+The first idiot still runs the machine. The second idiot still runs the
+program. The agent is the mouth; the C engine is the algebra. The wire
+is one Ethernet cable, and the screen is wherever the user is.
+
 ---
 
 *The first idiot runs the machine. The second idiot runs the program. The

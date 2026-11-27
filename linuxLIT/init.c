@@ -134,6 +134,31 @@ static int read_file(const char *path, char *buf, size_t len)
     return 0;
 }
 
+/* The kernel's ip=dhcp writes the lease (and nameservers) to
+ * /proc/net/pnp; glibc and Hermes want /etc/resolv.conf.  Do it here,
+ * before Python, so the very first agent call can resolve. */
+static void write_resolv(void)
+{
+    char buf[4096];
+    char *save = NULL;
+    int out;
+
+    if (read_file("/proc/net/pnp", buf, sizeof(buf)) != 0) {
+        return;
+    }
+    out = open("/etc/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        return;
+    }
+    for (char *line = strtok_r(buf, "\n", &save); line;
+         line = strtok_r(NULL, "\n", &save)) {
+        if (strncmp(line, "nameserver ", 11) == 0) {
+            dprintf(out, "nameserver %s\n", line + 11);
+        }
+    }
+    close(out);
+}
+
 /* root=PARTUUID=... -> /dev/... via the block uevent. */
 static int resolve_root(const char *spec, char *out, size_t outlen)
 {
@@ -288,14 +313,22 @@ int main(void)
 {
     char target[256], root[512], prog[512];
 
-    setenv("PATH", "/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    setenv("PATH",
+           "/opt/miniconda3/bin:/opt/hermes/hermes-agent:"
+           "/usr/sbin:/usr/bin:/sbin:/bin", 1);
+    setenv("SHELL", "/bin/sh", 1);
+    setenv("HOME", "/root", 1);
     setenv("TERM", "linux", 1);
     setenv("LANG", "C.UTF-8", 1);
     setenv("LC_ALL", "C.UTF-8", 1);
+    setenv("PYTHONUTF8", "1", 1);
+    setenv("PYTHONIOENCODING", "utf-8", 1);
     setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
 
     mount_pseudo();
     read_cmdline();
+    sethostname("lit", 3);
+    write_resolv();
 
     if (karg("lit.install", target, sizeof(target))) {
         say("install mode: Python controls the disk install");

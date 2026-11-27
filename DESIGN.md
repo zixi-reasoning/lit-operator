@@ -271,6 +271,14 @@ p2  其余 ext4    LITROOT    LIT 根（极简用户空间、Python、LIT、上�
 
 内核裁剪的最高含义是：Linux 内核就是第一层算子层（cyber mapper），不是完整发行版；上面的入口是 C `/init`，它进入 Python 世界；LIT 接口是 C（`lit_core.h` / `litc`）。Python 控制系统和安装，需要 LIT 计算时调用 `litc`。没有 QEMU，没有 guest。`stub.sh` 可以把整条流水在一台 macOS 上打通（构建容器 + `--flash`），产物直接写 U 盘，R9 上量 ns。
 
+### 无头 SSH agent（产品形态）
+
+装好的 box 没有显示器，只有一根网线。内核 `ip=dhcp` 在任何用户态之前拿到地址；C init 把 `/proc/net/pnp` 的 nameserver 写进 `/etc/resolv.conf`。`world.py` 先启动 Dropbear（22），在串口打印 DHCP 地址，然后 exec Hermes。SSH 登录 shell 是 `/opt/lit/agent-shell`，连上直接是 `hermes --cli`；`ssh -t root@<box> /bin/sh` 仍然是裸 BusyBox shell。root 的一次性密码是 `lit`，首次登录后自己改。
+
+BusyBox 是唯一的 shell/toolbox（单静态二进制、applet symlink）；Dropbear 是唯一 SSH 服务；Hermes 是 Python agent，不是 LIT 接口。镜像里的 `/root/.hermes` 是全新的，只带 `linuxLIT/SOUL.md`：温和、不骂人、按用户语言回答；不复制 Mac 的 `config.yaml`、历史、记忆和 `.env`。Hermes 源码保留 `.git`，被识别为 developer checkout，避免启动时 `uv sync`；依赖安装在 rootfs 的 Miniconda 里。
+
+串口是本地屏幕；中文输入和显示在 Mac 终端完成（拼音 + UTF-8），box 只收发 UTF-8。
+
 ### CPU-first 与教育民主化
 
 LIT 的默认部署是用户现有 CPU + 内存：不要求 CUDA/GPU/远程，i3 也应能跑出效果。第一台硬件门禁是 i3 级别机器，不是 R9。能在 CPU 上跑就绝不上 GPU；用现有内存玩现有规模。宿主工作集跟随 `MemTotal`，扩展/宿主用 `-march=native` 在目标机上构建；跨机时显式 `LIT_MARCH=x86-64-v2`（SSE4.2 下限）或 `x86-64-v3`（AVX2）。64×64 算子、每核一个算子、还是下到寄存器调度，是后续的工程优化（整数/线性规划/约束回归），不是新的数学核心。数学武器已经存在：VF 整数格迭代 + 状态空间迭代；产品要做的是把它变成人人可用的教育工具。
@@ -341,12 +349,12 @@ Lit 不以重新实现完整的 Python 解释器、通用 CPU 指令集或传统
 
 其研发工作集中在三个方面：建立稳定的 Python 计算入口，实现独立的 LIT 原生算子语义，以及使同一运行时能够部署到不同 Linux 硬件环境。
 
-显式 Python 调用与 C 算子集成是唯一的执行路径；选择性字节码接管已回退，不再作为后续方向。
+显式 C 调用与 LIT 字节码是 LIT 的唯一执行路径；Hermes 作为 Python agent 在 world 层调用 `litc`，但 LIT 接口本身没有 Python API。选择性字节码接管已回退，不再作为后续方向。
 
 系统的最终定位是：
 
-**Lit 是一种以 Linux 为硬件运行底座、以 Python 为程序入口、以 LIT Machine 为专用计算后端的轻量级可编程计算环境。**
+**Lit 是一种以 Linux 为硬件运行底座、以 C 引擎为计算后端、以 Hermes Python agent 为世界入口的无头可编程计算环境。**
 
 它既可以作为可直接部署的计算系统，也可以作为普通 Linux 环境中的计算加速服务。
 
-其核心价值不在于替代 Linux 或 Python，而在于让 Li's Iter Typingball 所定义的计算机制，以独立、可移植、可验证的形式供实际程序调用。
+其核心价值不在于替代 Linux 或 Python，而在于让 Li's Iter Typingball 所定义的计算机制，以独立、可移植、可验证的形式供实际程序调用。Hermes 是 agent，不是 LIT 接口；LIT 接口仍然是 C（`lit_core.h` / `litc`）。

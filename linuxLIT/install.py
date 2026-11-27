@@ -615,10 +615,12 @@ def write_grub_cfg(fs_uuid, part_uuid):
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
     # Run LIT boots the C init: it mounts, switch-roots, and enters the
-    # Python world.  The C engine litc is available from Python.  There
-    # is no guest entry and no Python LIT interface.
-    common = ("root=PARTUUID=%s rw console=tty0 loglevel=7 sysrq=0 "
-              "init=/init fbcon=font:VGA8x8"
+    # Python world.  The kernel gets Ethernet via ip=dhcp before init,
+    # Dropbear serves SSH, and Hermes is the TTY agent.  Serial is the
+    # headless console; the screen stays as a fallback.  There is no
+    # guest entry and no Python LIT interface.
+    common = ("root=PARTUUID=%s rw console=tty0 console=ttyS0,115200n8 "
+              "ip=dhcp loglevel=7 sysrq=0 init=/init fbcon=font:VGA8x8"
               % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"
@@ -632,7 +634,12 @@ def write_grub_cfg(fs_uuid, part_uuid):
     text = ("set default=0\nset timeout=3\nset timeout_style=menu\n"
             "set gfxmode=1920x1080x32,1600x900x32,1280x720x32,1024x768x32,auto\n"
             "set gfxpayload=keep\n"
-            "insmod all_video\n\n"
+            "insmod all_video\n"
+            "insmod serial\n"
+            "if serial --unit=0 --speed=115200; then\n"
+            "    terminal_input console serial\n"
+            "    terminal_output console serial\n"
+            "fi\n\n"
             + "\n".join(entries))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)

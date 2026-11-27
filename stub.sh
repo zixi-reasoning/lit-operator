@@ -46,6 +46,11 @@ force_native=0
 force_container=0
 build_image=${LIT_BUILD_IMAGE:-linuxlit-build}
 build_platform=${LIT_BUILD_PLATFORM:-linux/amd64}
+# Hermes source: fetch a fresh upstream checkout by default.  HERMES_SRC
+# can point at a local checkout instead; the box still gets a brand-new
+# /root/.hermes (no Mac config, no history) from build.sh.
+hermes_src=${HERMES_SRC:-}
+hermes_ref=${HERMES_REF:-}
 if [ "${LIT_CONTAINER:-}" = 1 ]; then force_container=1; fi
 if [ "${LIT_NATIVE:-}" = 1 ]; then force_native=1; fi
 
@@ -106,6 +111,10 @@ Options:
   --native             force a native Linux x86_64 build
   --container          force the Docker/Podman build container
   -h, --help           this text
+
+Environment:
+  HERMES_SRC=PATH      existing Hermes checkout (default: fetch upstream)
+  HERMES_REF=REF       Hermes git ref when fetching upstream
 EOF
 }
 
@@ -180,6 +189,7 @@ build_native() {
     [ -x "$root/linuxLIT/build.sh" ] || die "missing linuxLIT/build.sh"
     say "pulling the first idiot (upstream Linux kernel source) and assembling the native LIT host"
     KERNEL_REF="$kernel_ref" KERNEL_SRC="$kernel_src" LIT_MARCH="$march" \
+        HERMES_SRC="$hermes_src" HERMES_REF="$hermes_ref" \
         "$root/linuxLIT/build.sh"
     kver=$(cat "$root/build/kver" 2>/dev/null || true)
     [ -n "$kver" ] || die "build.sh did not write build/kver"
@@ -208,12 +218,10 @@ container_build() {
     fi
     say "build host: $host_os/$host_arch -> Linux x86_64 container ($build_image); the toolchain that assembles the two idiots"
     say "the container is the toolchain only; the product is upstream Linux + the native LIT host"
-    if ! "$engine" image inspect "$build_image" >/dev/null 2>&1; then
-        [ -f "$root/linuxLIT/Containerfile" ] || die "missing linuxLIT/Containerfile"
-        say "building the build container image $build_image ($build_platform); the toolchain only"
-        "$engine" build --platform "$build_platform" -t "$build_image" \
-            -f "$root/linuxLIT/Containerfile" "$root"
-    fi
+    [ -f "$root/linuxLIT/Containerfile" ] || die "missing linuxLIT/Containerfile"
+    say "building the build container image $build_image ($build_platform); the toolchain only"
+    "$engine" build --platform "$build_platform" -t "$build_image" \
+        -f "$root/linuxLIT/Containerfile" "$root"
     mounts=(-v "$root:/work" -v "$outdir:/out")
     kernel_arg=""
     kernel_env=()
@@ -222,11 +230,21 @@ container_build() {
         kernel_arg="--kernel-src /kernel-src"
         kernel_env=(-e KERNEL_SRC=/kernel-src)
     fi
+    hermes_env=()
+    if [ -n "$hermes_src" ]; then
+        [ -d "$hermes_src" ] || die "HERMES_SRC is not a directory: $hermes_src"
+        mounts+=(-v "$hermes_src:/hermes-src:ro")
+        hermes_env=(-e HERMES_SRC=/hermes-src)
+    fi
+    if [ -n "$hermes_ref" ]; then
+        hermes_env+=(-e HERMES_REF="$hermes_ref")
+    fi
     "$engine" run --rm --platform "$build_platform" "${mounts[@]}" -w /work \
         -e LIT_IN_CONTAINER=1 -e LIT_MARCH="$march" \
         -e KERNEL_REF="$kernel_ref" \
         -e MINICONDA_URL="${MINICONDA_URL:-https://mirror.sysu.edu.cn/anaconda/miniconda/Miniconda3-latest-Linux-x86_64.sh}" \
         ${kernel_env[@]+"${kernel_env[@]}"} \
+        ${hermes_env[@]+"${hermes_env[@]}"} \
         "$build_image" \
         /work/stub.sh --native --out /out --march "$march" \
             --kernel-ref "$kernel_ref" $kernel_arg

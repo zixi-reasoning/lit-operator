@@ -87,21 +87,21 @@ fi
 
 menuentry 'Install Lit (screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          lit.medium=LABEL=$volid ip=dhcp console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Install Lit (serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          lit.medium=LABEL=$volid ip=dhcp console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, screen)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=tty0 loglevel=7 \
+    linux /boot/vmlinuz-$kver rdinit=/init ip=dhcp console=tty0 loglevel=7 \
           sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, serial)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=ttyS0,115200n8 \
+    linux /boot/vmlinuz-$kver rdinit=/init ip=dhcp console=ttyS0,115200n8 \
           loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
@@ -126,7 +126,7 @@ for f in "/boot/vmlinuz-$kver" "/boot/linuxlit-install-$kver.img" \
         die "missing $f in the ISO"
 done
 zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
-    grep -E '(^|/)(init|lit|litc|install\.py|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
+    grep -E '(^|/)(init|lit|litc|install\.py|world\.py|agent-shell|busybox|dropbear|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
         >/dev/null || die "install initramfs is missing a required file"
 (cd "$outdir" && sha256sum "$(basename "$out")") >"$out.sha256"
 

@@ -4,18 +4,21 @@ This repository is **Lit**: the LIT Operator project.
 
 ## What it is
 
-A C compute backend with **no guest VM and no Python interface**.  The
-LIT interface is **C**: `lit/lit_core.h` is the engine API,
-`lit/lit_core.c` has no CPython dependency, and `litc` is the C-only
-engine.  `litc` reads LIT bytecode or a raw Python 16-bit code-unit
-stream (`litc --python`) and runs the VF machine.  There is no CPython,
-no Python package, and no Python glue.  The installed machine is one
-Linux kernel plus `/init` (C: mount, switch-root, enter Python), `/lit`
-(the C dispatcher), and `/usr/bin/litc` (the C engine).  The only
-Python in the image is the world/installer (`world.py` / `install.py`):
-`/init` enters it, and Python controls the disk install.  There is no
-Python LIT interface, no QEMU, no guest OS, no P3, and no second
-compute engine.
+A C compute engine with a Python agent as the world's front door:
+**no guest VM and no Python LIT interface**.  The LIT interface is
+**C**: `lit/lit_core.h` is the engine API, `lit/lit_core.c` has no
+CPython dependency, and `litc` is the C-only engine.  `litc` reads LIT
+bytecode or a raw Python 16-bit code-unit stream (`litc --python`) and
+runs the VF machine.  There is no CPython, no Python package, and no
+Python glue.  The installed machine is a headless agent: one Linux
+kernel (Ethernet, NICs, `ip=dhcp`), `/init` (C), `/lit` (C),
+`/usr/bin/litc` (C), BusyBox (the one shell/toolbox), Dropbear (SSH),
+and a Python world (`world.py`) that starts SSH and execs Hermes.
+Hermes is the agent, not a LIT interface; its home is fresh
+(`/root/.hermes`) and seeded with a gentle `SOUL.md`.  A Mac or other
+host uses the box over Ethernet+SSH; the box has no monitor, and UTF-8
+Chinese is input and rendered on the client.  There is no Python LIT
+interface, no QEMU, no guest OS, no P3, and no second compute engine.
 
 Two idiots: the CPU executes the low-level bytecode; LIT executes the
 high-level bytecode.  The CPU drives the Linux kernel (the first
@@ -60,6 +63,12 @@ broadcast over `lanes` clusters.  It computes the VF state and the
 strict-less distances; it is not a CPython VM.  The raw code-unit
 stream can be produced by any frontend; no CPython is involved.
 
+The agent layer is Python (Hermes), not a LIT interface.  Hermes is a
+general Python agent; it may call `/usr/bin/litc` when it wants LIT
+computation, but the model API, the shell, and the agent's outputs are
+the agent's, not LIT's.  The C engine still runs only LIT bytecode or
+code-unit ingests; no Python LIT API exists.
+
 `lit flat` is the six-item graph sequence `F^2, F^4, F^8, F^16, F^32,
 F^64`; one tick applies the last item (F^64).  6 is the optimal
 operation and a static constant (`LIT_FLAT`); do not touch it.
@@ -87,8 +96,16 @@ p2  rest ext4   LITROOT   the LIT rootfs, kernel, and bytecode programs
 There is no P3 and no guest disk.  `/init` is C and PID 1: it mounts the
 pseudo filesystems, performs the early switch-root, and enters Python.
 Install mode runs the Python installer (`install.py`) under C init;
-system mode runs the Python world (`world.py`).  A `lit.program` karg
-can instead boot the C engine directly:
+system mode runs the Python world (`world.py`).  The kernel gets
+Ethernet via `ip=dhcp` before any userland runs; the C init copies the
+nameservers from `/proc/net/pnp` into `/etc/resolv.conf`.  The world
+starts Dropbear on port 22, prints the DHCP address on the serial
+console, then execs Hermes (`hermes --cli`).  The SSH login shell is
+`/opt/lit/agent-shell`, which runs the same Hermes TUI; a plain shell is
+`ssh -t root@<box> /bin/sh`.  Root's one-time SSH password is `lit`.
+The box is headless: the serial console is the local screen, and the
+Mac/terminal client supplies the IME, font, and UTF-8 rendering.  A
+`lit.program` karg can instead boot the C engine directly:
 
 ```text
 linux /boot/vmlinuz-$kver root=PARTUUID=... rw console=tty0 \
@@ -124,12 +141,19 @@ no second image to keep in sync.  The product menu has one entry,
 
 `stub.sh` fetches upstream Linux (`KERNEL_REF=stable|master`, or
 `KERNEL_SRC=tree`), builds the kernel with `linuxLIT/kernel.config`,
-builds the C core, the `/lit` dispatcher, and `litc`, and assembles the
-install/live ISO.  The USB is one-time install media: boot it on the
-host, the installer writes P1/P2, and `Run LIT` then starts the C init,
-which enters the Python world.  The build runs natively on Linux x86_64,
-or in
-a Linux x86_64 container (Docker/Podman) on macOS/ARM;
+builds the C core, the `/lit` dispatcher, and `litc`, then assembles the
+install/live ISO with BusyBox (the one shell), Dropbear (SSH), and a
+fresh upstream Hermes checkout.  Hermes's Python dependencies are
+installed into the rootfs Miniconda; the source keeps its `.git` and is
+treated as a developer checkout, so the box does not run the managed
+`uv sync`.  The box gets a fresh `/root/.hermes` containing only the
+gentle `linuxLIT/SOUL.md` persona; the Mac's config, history, memories,
+and keys are never copied.  `HERMES_SRC` mounts an existing checkout
+instead of fetching upstream; `HERMES_REF` pins a git ref.  The USB is
+one-time install media: boot it on the host, the installer writes
+P1/P2, and after `Run LIT` the box is reachable as
+`ssh root@<box-ip>` (password `lit`).  The build runs natively on Linux
+x86_64, or in a Linux x86_64 container (Docker/Podman) on macOS/ARM;
 `linuxLIT/Containerfile` is the toolchain only.  The container is not
 the product, and QEMU is not part of the product.
 
@@ -151,14 +175,16 @@ nanny, not as a LIT interface or a distribution.
 | `lit/litc.c` | `litc`: the C-only engine for LIT bytecode and raw Python 16-bit code units (`--python`); no libpython |
 | `lit/main.c` | C dispatcher: `lit bytecode` execs `litc`; no CPython |
 | `linuxLIT/init.c` | PID 1 C init: mount, early switch-root, enter Python (install.py or world.py) |
-| `linuxLIT/world.py` | the Python world: REPL, `install()`, calls the C engine `litc` |
+| `linuxLIT/world.py` | the Python world: starts Dropbear, prints the DHCP address, execs Hermes; fallback REPL, `install()`, calls the C engine `litc` |
+| `linuxLIT/agent-shell` | SSH login shell: execs `hermes --cli`; a gentle agent TTY, not a bare shell |
+| `linuxLIT/SOUL.md` | the fresh `/root/.hermes/SOUL.md` persona seeded by `build.sh`: warm, no profanity, matches the user's language |
 | `linuxLIT/install.py` | Python P1/P2 installer: Python controls disk selection, ERASE, GRUB, EFI |
-| `linuxLIT/build.sh` | upstream Linux source + C core + `/lit` + `litc` + rootfs + install initramfs; writes `build/kver` |
-| `linuxLIT/kernel.config` | minimal upstream kernel fragment |
-| `linuxLIT/Containerfile` | Debian linux/amd64 build toolchain for `stub.sh` on macOS/ARM; no QEMU; not the product |
+| `linuxLIT/build.sh` | upstream Linux source + C core + `/lit` + `litc` + BusyBox + Dropbear + Hermes + fresh SOUL + rootfs + install initramfs; writes `build/kver` |
+| `linuxLIT/kernel.config` | minimal upstream kernel fragment: INET/NIC/IP_PNP_DHCP + the first operator layer |
+| `linuxLIT/Containerfile` | Debian linux/amd64 build toolchain for `stub.sh` on macOS/ARM: gcc/GRUB/xorriso + busybox-static/dropbear-bin; no QEMU; not the product |
 | `linuxLIT/mkiso.sh` | hybrid install+live ISO |
 | `linuxLIT/run.sh` | chroot into the rootfs |
-| `stub.sh` | upstream kernel + C core + `/lit` + `litc` -> install medium; native Linux x86_64 or Docker/Podman; `--flash` |
+| `stub.sh` | upstream kernel + C core + `/lit` + `litc` + BusyBox/Dropbear + fresh upstream Hermes -> install medium; native Linux x86_64 or Docker/Podman; `HERMES_SRC`/`HERMES_REF`; `--flash` |
 | `img/` | build output (the ISO); no guest images |
 | `DESIGN.md` | the Lit design document |
 
@@ -189,6 +215,19 @@ nanny, not as a LIT interface or a distribution.
   (`/usr/bin/litc`) is called by Python when LIT computation is wanted;
   a `lit.program` karg can boot it directly.  There is no Python LIT
   interface, no sealed `/dev`, and no guest disk.
+- Headless agent: Ethernet+SSH is the product wire.  The kernel gets
+  `ip=dhcp`, the C init writes `/etc/resolv.conf`, Dropbear serves SSH,
+  and the SSH login shell is `/opt/lit/agent-shell` -> Hermes.  The box
+  has no monitor; the serial console is the local screen; UTF-8 Chinese
+  is input and rendered on the client.
+- Fresh agent home: the box's `/root/.hermes` is new, seeded only with
+  the gentle `SOUL.md`; never copy a host's config, history, memories,
+  or keys into the product.  Hermes's source keeps `.git` and is a
+  developer checkout (no managed `uv sync`); its dependencies live in
+  the rootfs Miniconda.
+- BusyBox is the only shell/toolbox; Dropbear is the only SSH server;
+  root's one-time SSH password is `lit`.  No distro userland and no
+  second shell stack.
 - System disk: P1 ESP + P2 LITROOT; no P3, no LITGUEST, no QEMU.  The
   installer writes P1/P2; the product menu has one `Run LIT` entry.
 - Upstream kernel: `KERNEL_REF=stable|master` or `KERNEL_SRC`, built by
@@ -199,7 +238,8 @@ nanny, not as a LIT interface or a distribution.
 - The one interface is bytecode: `litc` (LIT bytecode, or raw Python
   16-bit code units via `--python`); the 65-step bound is the
   operator's strict-less bound and the machine halts at d=0.  There is
-  no per-program Python API.
+  no per-program Python API.  The Python agent is the world, not a LIT
+  API.
 - No QEMU, no KVM, no VFIO, no IOMMU, no guest instruction decoder, no
   guest OS.  QEMU is retired with the old VM architecture.
 - No frame-evaluation takeover: CPython frame evaluation is the host's
@@ -207,14 +247,17 @@ nanny, not as a LIT interface or a distribution.
   `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not
   add `takeover`/`release`/`takeover_stats`/`eval`.
 - CPU-first democratization: the operator runs on the user's CPU and
-  the memory they have; no CUDA/GPU/remote dependency.  An i3 must see
-  an effect.  The extension/host is built with `-march=native` on the
+  the memory they have; no CUDA/GPU/remote dependency for LIT
+  computation.  The agent's model API is a separate network dependency;
+  it does not move LIT computation off the box.  An i3 must see an
+  effect.  The extension/host is built with `-march=native` on the
   target (cross-build with `LIT_MARCH=x86-64-v2` for the SSE4.2 floor
   or `x86-64-v3` for AVX2).  64x64/per-core/register scheduling is
   later constrained optimization, not a new mathematical core.
 - Semantic claims stay falsifiable: `litc --python` ingests code units
   into the VF machine; it is not a CPython interpreter and the 65-step
-  bound is not a Python execution bound.
+  bound is not a Python execution bound.  Hermes is a Python agent; its
+  model outputs are not LIT semantics.
 - Unsupported ideas stay out of the build; the causal record is kept
   internally, not as a repository memo directory.
 

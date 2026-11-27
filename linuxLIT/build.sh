@@ -130,11 +130,30 @@ done
 # A few files a userspace expects to exist.
 mkdir -p "$rootfs/etc" "$rootfs/tmp" "$rootfs/proc" "$rootfs/dev" \
     "$rootfs/root" "$rootfs/sys" "$rootfs/run" "$rootfs/var" \
-    "$rootfs/var/lit" "$rootfs/boot"
-[ -f "$rootfs/etc/passwd" ] ||
-    printf 'root:x:0:0:root:/root:/bin/sh\n' >"$rootfs/etc/passwd"
-[ -f "$rootfs/etc/group" ] ||
-    printf 'root:x:0:\n' >"$rootfs/etc/group"
+    "$rootfs/var/lit" "$rootfs/boot" "$rootfs/etc/dropbear" "$rootfs/opt/lit"
+chmod 0700 "$rootfs/etc/dropbear"
+# The box is headless: root's shell is the agent, not a login prompt.
+# Dropbear reads this shell field, so `ssh root@<box>` enters Hermes.
+cat >"$rootfs/etc/passwd" <<'PASSWD'
+root:x:0:0:root:/root:/opt/lit/agent-shell
+PASSWD
+cat >"$rootfs/etc/group" <<'GROUP'
+root:x:0:
+GROUP
+# SSH root login uses this one-time password; change it on first login.
+root_hash=$(openssl passwd -6 -salt lit lit)
+printf 'root:%s:19000:0:99999:7:::\n' "$root_hash" >"$rootfs/etc/shadow"
+chmod 0600 "$rootfs/etc/shadow"
+printf '/bin/sh\n/bin/bash\n/opt/lit/agent-shell\n' >"$rootfs/etc/shells"
+printf '127.0.0.1 localhost lit\n' >"$rootfs/etc/hosts"
+cat >"$rootfs/etc/nsswitch.conf" <<'NSS'
+passwd: files
+group: files
+shadow: files
+hosts: files dns
+NSS
+# The C init fills this from /proc/net/pnp (kernel ip=dhcp).
+: >"$rootfs/etc/resolv.conf"
 if [ ! -e "$rootfs/var/run" ] && [ ! -L "$rootfs/var/run" ]; then
     ln -s ../run "$rootfs/var/run"
 fi
@@ -161,6 +180,100 @@ copy_runtime_deps "$rootfs/usr/bin/litc"
 # No Python package, no _lit.so, no lit-python: the C engine is the
 # only LIT interface.  Miniconda is boot/install plumbing, not a LIT
 # interface.
+
+# --- the one shell, the wire, the agent --------------------------------
+# BusyBox is the only shell/toolbox: one static C binary, symlinked
+# applets.  Dropbear is the SSH wire; root's shell is the agent.  Hermes
+# runs from its source tree with dependencies in Miniconda (no editable
+# wheel: a .pth would bake the build-time path into the rootfs).
+say "second idiot: installing BusyBox (the one shell/toolbox)"
+mkdir -p "$rootfs/bin" "$rootfs/usr/sbin" "$rootfs/usr/bin"
+if [ -x /bin/busybox ]; then
+    install -m 0755 /bin/busybox "$rootfs/bin/busybox"
+    for applet in $("$rootfs/bin/busybox" --list); do
+        [ "$applet" = busybox ] && continue
+        ln -sf busybox "$rootfs/bin/$applet"
+    done
+    if [ ! -e "$rootfs/bin/bash" ]; then
+        printf '#!/bin/sh\nexec /bin/sh "$@"\n' >"$rootfs/bin/bash"
+        chmod 0755 "$rootfs/bin/bash"
+    fi
+    [ -e "$rootfs/usr/bin/env" ] || ln -s /bin/busybox "$rootfs/usr/bin/env"
+else
+    say "missing /bin/busybox; install busybox-static in the build container"
+    exit 1
+fi
+
+say "second idiot: installing Dropbear SSH"
+for t in /usr/sbin/dropbear /usr/bin/dropbearkey /usr/sbin/dropbearkey; do
+    copy_tool "$t"
+done
+if [ ! -x "$rootfs/usr/sbin/dropbear" ]; then
+    say "missing /usr/sbin/dropbear; install dropbear-bin in the build container"
+    exit 1
+fi
+
+say "second idiot: installing the agent login shell"
+install -m 0755 "$here/agent-shell" "$rootfs/opt/lit/agent-shell"
+
+# Hermes source: HERMES_SRC points at an existing checkout (the stub
+# mounts ~/.hermes/hermes-agent when present); otherwise fetch upstream.
+hermes_src=${HERMES_SRC:-}
+if [ -z "$hermes_src" ]; then
+    hermes_src="$work/hermes-agent"
+    if [ ! -d "$hermes_src/.git" ]; then
+        say "second idiot: fetching Hermes (upstream source)"
+        git clone --depth 1 https://github.com/NousResearch/hermes-agent \
+            "$hermes_src"
+    fi
+    if [ -n "${HERMES_REF:-}" ]; then
+        say "second idiot: checking out Hermes $HERMES_REF"
+        git -C "$hermes_src" fetch --depth 1 origin "$HERMES_REF"
+        git -C "$hermes_src" checkout FETCH_HEAD
+    fi
+fi
+if [ ! -d "$hermes_src" ]; then
+    say "missing Hermes source: $hermes_src"
+    exit 1
+fi
+say "second idiot: installing Hermes source + dependencies (the long step)"
+mkdir -p "$rootfs/opt/hermes"
+# Keep the checkout's .git: Hermes treats a git checkout without a
+# self-managed install stamp as a developer tree and skips the managed
+# venv sync.  The box has its dependencies in Miniconda and must not try
+# to build an isolated runtime at boot.
+rsync -a --delete \
+    --exclude '.venv/' --exclude 'node_modules/' \
+    --exclude '__pycache__/' --exclude '.env' --exclude '.env.*' \
+    "$hermes_src/" "$rootfs/opt/hermes/hermes-agent/"
+chmod 0755 "$rootfs/opt/hermes/hermes-agent/hermes"
+# A fresh Hermes home: no Mac config, no history, no memories.  The
+# gentle SOUL.md is the only identity the box starts with.
+say "second idiot: seeding a fresh Hermes home (gentle starting persona)"
+install -d -m 0700 "$rootfs/root/.hermes"
+install -m 0644 "$here/SOUL.md" "$rootfs/root/.hermes/SOUL.md"
+hermes_pyproject="$rootfs/opt/hermes/hermes-agent/pyproject.toml"
+if [ -f "$hermes_pyproject" ]; then
+    mapfile -t hermes_deps < <("$py" - "$hermes_pyproject" <<'PY'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as fh:
+    project = tomllib.load(fh).get("project", {})
+for dep in project.get("dependencies", []):
+    print(dep)
+PY
+    )
+    if [ "${#hermes_deps[@]}" -gt 0 ]; then
+        "$py" -m pip install --no-input "${hermes_deps[@]}"
+    fi
+    # Wheel .pth files can carry the build-time rootfs path; rewrite it
+    # to the runtime path so the installed site-packages works as /.
+    for pth in "$prefix"/lib/python*/site-packages/*.pth; do
+        [ -f "$pth" ] || continue
+        sed -i "s|$rootfs||g" "$pth"
+    done
+fi
 
 say "second idiot rootfs: $rootfs ($(du -sh "$rootfs" | cut -f1))"
 
