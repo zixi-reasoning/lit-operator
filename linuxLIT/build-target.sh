@@ -100,6 +100,12 @@ make ARCH=x86_64 mrproper
 # kernel size does not matter; a stock defconfig keeps every driver the
 # architecture build enables.
 make ARCH=x86_64 defconfig
+# x86_64_defconfig has no NVMe driver; enable it only when this machine
+# really has an NVMe disk, so the installed kernel can mount P2.
+if ls /sys/block 2>/dev/null | grep -q '^nvme'; then
+    printf '\nCONFIG_BLK_DEV_NVME=y\n' >> .config
+    make ARCH=x86_64 olddefconfig
+fi
 
 stage compile
 say "compiling the kernel with $(nproc) jobs; tail -f $LOG to follow"
