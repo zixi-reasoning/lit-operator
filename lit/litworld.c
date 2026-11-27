@@ -253,6 +253,8 @@ static void make_view(void)
     fprintf(stderr, "litworld: view isolated (busybox + ssh + runtime)\n");
 }
 
+PyMODINIT_FUNC PyInit_litabi(void);
+
 static const char *WORLD =
     "import sys\n"
     "sys.path.insert(0, '/opt/lit')\n"
@@ -278,6 +280,12 @@ int main(int argc, char **argv)
         execl("/usr/bin/litclock", "litclock", "--hz", "1000",
               "/opt/lit/world.litf", NULL);
         warnx_("litclock");
+    }
+
+    /* The LIT ABI must be importable as `litabi`; it carries the
+     * quartz clock and the top-level code-unit runner. */
+    if (PyImport_AppendInittab("litabi", PyInit_litabi) < 0) {
+        fprintf(stderr, "litworld: cannot register litabi\n");
     }
 
     PyConfig_InitPythonConfig(&config);

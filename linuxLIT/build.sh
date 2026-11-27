@@ -198,9 +198,11 @@ say "second idiot: building litworld (C loop hosting Python)"
 pyver=$("$py" -c 'import sys; print("python%d.%d" % sys.version_info[:2])')
 if [ -f "$prefix/include/$pyver/Python.h" ] &&
    [ -e "$prefix/lib/lib$pyver.so" ]; then
-    gcc -O2 -I"$prefix/include/$pyver" -L"$prefix/lib" \
+    gcc -O2 -fopenmp -I"$prefix/include/$pyver" -L"$prefix/lib" \
         -Wl,-rpath,/opt/miniconda3/lib \
-        -o "$rootfs/usr/bin/litworld" "$root/lit/litworld.c" -l"$pyver"
+        -o "$rootfs/usr/bin/litworld" \
+        "$root/lit/litworld.c" "$root/lit/litabi.c" "$work/lit_core.o" \
+        -l"$pyver" -lm
 else
     say "second idiot: Python.h/lib$pyver not found in $prefix; litworld skipped"
 fi
