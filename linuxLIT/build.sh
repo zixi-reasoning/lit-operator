@@ -434,6 +434,18 @@ if [ "$lit_medium" = 1 ]; then
              /usr/bin/pkg-config /usr/bin/lspci /usr/bin/lsusb; do
         copy_tool "$t"
     done
+    # The kernel's build scripts assume GNU tools.  BusyBox awk has no
+    # libm (arch/x86/tools/cpufeaturemasks.awk uses 2^j) and several
+    # applets lack options, so carry the GNU userland the build expects.
+    for t in /usr/bin/awk /usr/bin/sed /usr/bin/grep /usr/bin/find \
+             /usr/bin/xargs /usr/bin/sort /usr/bin/uniq /usr/bin/tr \
+             /usr/bin/cut /usr/bin/wc /usr/bin/cmp /usr/bin/diff \
+             /usr/bin/install /usr/bin/mktemp /usr/bin/readlink \
+             /usr/bin/realpath /usr/bin/date /usr/bin/stat \
+             /usr/bin/expr /usr/bin/tee /usr/bin/seq /usr/bin/env \
+             /usr/bin/yes /usr/bin/gzip /usr/bin/xz /usr/bin/tar; do
+        copy_tool "$t"
+    done
     # Give the target the whole gcc development environment: gcc's
     # private directory, its libexec programs (cc1, cc1plus, collect2,
     # lto1, lto-wrapper, liblto_plugin.so), every development and runtime
@@ -481,6 +493,7 @@ if [ "$lit_medium" = 1 ]; then
 int main(void) { elf_version(EV_CURRENT); return 0; }
 EOF
             if chroot "$rootfs" /usr/bin/gcc -E -x c /dev/null >/dev/null 2>&1 &&
+               chroot "$rootfs" /usr/bin/awk 'BEGIN{print 2 ^ 3}' >/dev/null 2>&1 &&
                chroot "$rootfs" /usr/bin/gcc -fopenmp -o /tmp/lit-cc-check \
                    /tmp/lit-cc-check.c -lelf >/dev/null 2>&1 &&
                chroot "$rootfs" /tmp/lit-cc-check >/dev/null 2>&1; then
