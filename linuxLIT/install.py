@@ -3,32 +3,25 @@
 The installer assembles the two idiots on one disk.  The first idiot is
 the classic CPU: it executes the low-level bytecode (64-bit
 instructions, 32-bit immediate fields) and drives the Linux kernel, the
-first operator layer.  The second idiot is LIT: the only userland above
-that kernel is ``/init`` + ``/lit``, and LIT executes Python's
-high-level bytecode -- a whole callable/code/bytes object, an ELF, a
-live PID, even QEMU's 16-bit code units -- in <=65 strict-less steps on
+first operator layer.  The second idiot is LIT: ``lit_core.h`` is the
+C engine, ``/lit`` is the C dispatcher, and ``litc`` is the C-only
+engine for LIT bytecode or raw Python 16-bit code units.  There is no
+CPython interface.  It eats bytecode in <=65 strict-less steps on
 64-bit symbols, across parallel clusters; ``lit flat`` is the 6-item
-graph sequence F^2..F^64, the 64x apply.  QEMU is the guest's machine.
-LIT runs the high-level bytecode; the CPU runs LIT's low-level bytecode
-through the kernel.  The operation level is Apple (KISS, one dumb
-interface), not Apple hardware.
+graph sequence F^2..F^64, the 64x apply.  There is no QEMU and no
+guest VM; Python is the world/installer, and init is C.
 
-The disk is partitioned into three territories before anything is written:
+The disk is partitioned into two territories before anything is written:
 
     p1   1 GiB vfat  LITEFI     ESP: GRUB, BOOTX64.EFI
-    p2   fixed ext4  LITROOT    LIT rootfs, kernel, guest image (hidden)
-    p3   rest  raw   LITGUEST   the one whole disk exposed to QEMU
+    p2   rest  ext4  LITROOT    LIT rootfs, kernel, and bytecode files
 
 P1 boots the first idiot's kernel; P2 carries the second idiot's
-userland (``/init`` + ``/lit``) and the upstream kernel image; P3 is
-left raw as the guest's machine.  Once written, the system disk -- or
-the USB it was burned to -- spreads the two idiots to any x86 machine
-that boots it.
-
-The LIT root (p2) and the ESP (p1) are never attached to QEMU by default.
-QEMU only receives p3 as a whole SATA/AHCI disk, so a guest installer sees
-one blank disk and cannot see the LIT layer.  The optional root-exposure
-file can attach p2 read-only as a second SATA disk.
+userland (``/init`` + ``/lit`` + ``litc``) and the upstream kernel
+image.  After the install, the C init enters the Python world
+(world.py); the C engine litc is available for LIT computation.  Once
+written, the system disk -- or the USB it was burned to -- spreads the
+two idiots to any x86 machine that boots it.
 
 Runs from the install initramfs when the kernel command line carries
 ``lit.install=DEV`` or ``lit.install=auto``.  It runs exactly once, from
@@ -51,13 +44,8 @@ ESP_START = "1MiB"
 ESP_END = "1025MiB"
 EFI_LABEL = "LITEFI"
 ROOT_LABEL = "LITROOT"
-GUEST_LABEL = "LITGUEST"
-ROOT_MAX_MIB = 16384
 ROOT_MIN_MIB = 10240
-MIN_GUEST_MIB = 4096
-KVER = os.uname().release
-RAW_NAME = "LITFS9.img"          # legacy name, only used in exclude lists
-GUEST_IMAGE = "/opt/lit/guest.img"
+KVER = os.environ.get("LIT_KVER") or os.uname().release
 TOOL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 os.environ["PATH"] = TOOL_PATH
 
@@ -315,7 +303,7 @@ def whole_disks():
 
 
 def min_size():
-    floor = (1 << 30) + (ROOT_MIN_MIB << 20) + (MIN_GUEST_MIB << 20)
+    floor = (1 << 30) + (ROOT_MIN_MIB << 20)
     override = karg("lit.min_size")
     if override:
         try:
@@ -413,7 +401,7 @@ def confirm(info):
             "Disable Secure Boot in firmware (or lit.force_sb=1 for a "
             "throwaway test) before erasing this disk.")
     say("EVERY partition and all data on this disk will be erased; "
-        "p3 LITGUEST is left as one raw whole disk for QEMU.")
+        "P2 becomes LITROOT, Python's filesystem.")
     if karg("lit.install.erase") == "1":
         say("lit.install.erase=1: ERASE is implicit; installing")
         return True
@@ -432,12 +420,14 @@ def _crc32(data):
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
-def write_gpt(dev, total_bytes, root_mib):
+def write_gpt(dev, total_bytes):
     """Write the GPT ourselves: protective MBR, header, 128 entries, backup.
 
     parted 3.x segfaults in `mklabel gpt` on the minimal kernel, and
     sfdisk is not in the image.  The GPT is small and fully specified:
     writing it in Python removes both tools from the install path.
+
+    P1 is the 1 GiB ESP; P2 fills the rest of the disk as LITROOT.
     """
     lba = 512
     total = total_bytes // lba
@@ -447,11 +437,7 @@ def write_gpt(dev, total_bytes, root_mib):
     esp_start = (1 << 20) // lba
     esp_last = (1025 << 20) // lba - 1
     p2_start = esp_last + 1
-    p2_last = p2_start + root_mib * ((1 << 20) // lba) - 1
-    p3_start = p2_last + 1
-    p3_last = last_usable
-    if p3_start > p3_last:
-        raise RuntimeError("disk too small for LITGUEST")
+    p2_last = last_usable
 
     entries = bytearray(128 * 128)
 
@@ -468,8 +454,6 @@ def write_gpt(dev, total_bytes, root_mib):
         esp_start, esp_last)
     put(1, "0FC63DAF-8483-4772-8E79-3D69D8477DE4", ROOT_LABEL,
         p2_start, p2_last)
-    put(2, "0FC63DAF-8483-4772-8E79-3D69D8477DE4", GUEST_LABEL,
-        p3_start, p3_last)
     entries = bytes(entries)
     entries_crc = _crc32(entries)
     disk_guid = uuid.uuid4().bytes_le
@@ -517,58 +501,40 @@ def write_gpt(dev, total_bytes, root_mib):
             os.close(fd)
     except OSError:
         subprocess.run(["blockdev", "--rereadpt", dev], check=False)
-    say("gpt: LITEFI %d-%d LITROOT %d-%d LITGUEST %d-%d (last LBA %d)"
-        % (esp_start, esp_last, p2_start, p2_last, p3_start, p3_last, last))
+    say("gpt: LITEFI %d-%d LITROOT %d-%d (last LBA %d)"
+        % (esp_start, esp_last, p2_start, p2_last, last))
 
 
 def make_partitions(dev):
     global TOUCHED, LAST_STAGE
     total = disk_bytes(dev)
     disk_mib = total >> 20
-    root_mib = min(ROOT_MAX_MIB, max(ROOT_MIN_MIB, disk_mib // 6))
-    override = karg("lit.rootmib")
-    if override:
-        try:
-            root_mib = int(override)
-        except ValueError:
-            pass
-    root_mib = max(ROOT_MIN_MIB,
-                   min(root_mib, disk_mib - 1025 - MIN_GUEST_MIB - 64))
-    p2_end = 1025 + root_mib
-    if p2_end + MIN_GUEST_MIB + 64 > disk_mib:
-        root_mib = max(ROOT_MIN_MIB, disk_mib - 1025 - MIN_GUEST_MIB - 64)
-        p2_end = 1025 + root_mib
-    if p2_end + 64 >= disk_mib:
-        raise RuntimeError("disk too small for ESP + LITROOT + LITGUEST")
+    if disk_mib < 1025 + ROOT_MIN_MIB + 64:
+        raise RuntimeError("disk too small for ESP + LITROOT")
 
     LAST_STAGE = "wipefs"
     sh(["wipefs", "-a", dev])
     TOUCHED = True
     LAST_STAGE = "partitions"
-    write_gpt(dev, total, root_mib)
-    p1, p2, p3 = (partition_node(dev, n) for n in (1, 2, 3))
-    for p in (p1, p2, p3):
+    write_gpt(dev, total)
+    p1, p2 = (partition_node(dev, n) for n in (1, 2))
+    for p in (p1, p2):
         if not wait_node(p):
             raise FileNotFoundError("partition never appeared: %s" % p)
-    if not wait_node(p2):
-        raise FileNotFoundError(p2)
     time.sleep(0.2)
     root_uuid = partuuid(p2)
     if not root_uuid:
         raise RuntimeError("no PARTUUID for %s" % p2)
-    say("partitions: p1=%s p2=%s (%d MiB) p3=%s (raw guest disk)"
-        % (p1, p2, root_mib, p3))
-    return p1, p2, p3, root_uuid
+    say("partitions: p1=%s p2=%s (%d MiB LITROOT)"
+        % (p1, p2, disk_mib - 1025))
+    return p1, p2, root_uuid
 
 
-def make_filesystems(p1, p2, p3):
+def make_filesystems(p1, p2):
     global LAST_STAGE
     LAST_STAGE = "filesystems"
     sh(["mkfs.vfat", "-F", "32", "-n", EFI_LABEL, p1])
     sh(["mkfs.ext4", "-F", "-q", "-m", "0", "-L", ROOT_LABEL, p2])
-    # p3 stays raw: wipe old signatures but never format it on the host.
-    sh(["wipefs", "-a", p3])
-    say("guest disk p3 left raw (whole disk for QEMU)")
 
 
 def mount_target(p1, p2):
@@ -582,11 +548,17 @@ def mount_target(p1, p2):
 
 
 def copy_rootfs():
-    """The running initramfs root is the rootfs: copy it, skip mountpoints."""
+    """The running initramfs root is the rootfs: copy it, skip mountpoints.
+
+    The build medium carries the kernel source, the repo checkout, and the
+    on-target build script; none of them belong in the installed rootfs.
+    """
     global LAST_STAGE
     LAST_STAGE = "rootfs"
     cmd = ["rsync", "-aHAX", "--one-file-system"]
-    for path in (NEWROOT, "/proc", "/sys", "/dev", "/run", "/tmp"):
+    for path in (NEWROOT, "/proc", "/sys", "/dev", "/run", "/tmp",
+                 "/opt/lit/linux", "/opt/lit/repo",
+                 "/opt/lit/build-target.sh", "/opt/lit/kernel.config"):
         cmd += ["--exclude", path]
     cmd += ["/", NEWROOT + "/"]
     sh(cmd)
@@ -613,16 +585,22 @@ def make_boot_initramfs(out):
     """Pack the installed rootfs into the initramfs this disk will boot.
 
     The boot initramfs is generated from the installed rootfs, so the
-    second idiot (``/init`` + ``/lit``) travels as one image; there is
-    no second rootfs to keep in sync.
+    second idiot (``/init`` + ``/lit`` + ``litc``) travels as one image;
+    there is no second rootfs to keep in sync.
     """
     global LAST_STAGE
     LAST_STAGE = "boot-initramfs"
     find = subprocess.Popen(
         ["find", ".", "-xdev",
-         "(", "-path", "./opt/lit/vmlinuz-*", "-o",
-         "-path", "./opt/lit/" + RAW_NAME, "-o",
-         "-path", "./opt/lit/guest.img", ")",
+         "(", "-path", "./opt/lit/vmlinuz-*", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/linux", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/repo", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/build-target.sh", ")",
+         "-prune", "-o",
+         "(", "-path", "./opt/lit/kernel.config", ")",
          "-prune", "-o", "-print0"],
         cwd="/", stdout=subprocess.PIPE)
     cpio = subprocess.Popen(
@@ -644,46 +622,38 @@ def make_boot_initramfs(out):
         % (out, os.path.getsize(out) >> 20))
 
 
-def prepare_guest(p3):
-    """P3 is the guest's machine: leave it raw, QEMU gets it whole."""
-    say("guest disk: %s (raw whole disk; QEMU gets only this partition)" % p3)
-
-
 def write_grub_cfg(fs_uuid, part_uuid):
     """Write the menu that boots the first idiot and, via init=, the second."""
     global LAST_STAGE
     LAST_STAGE = "grub.cfg"
     os.makedirs(NEWROOT + "/boot/grub2", exist_ok=True)
     path = NEWROOT + "/boot/grub2/grub.cfg"
-    # Fully emulated: QEMU's own device models, no IOMMU/VFIO.  Run LIT
-    # boots the installer medium when LITGUEST is still blank, so one
-    # entry both installs the guest OS and, afterwards, runs it.
-    common = ("root=PARTUUID=%s ro console=tty0 loglevel=7 sysrq=0 "
-              "init=/init fbcon=font:VGA8x8"
+    # Run LIT boots the C init: it mounts, switch-roots, and enters the
+    # Python world.  The kernel gets Ethernet via ip=dhcp before init,
+    # Dropbear serves SSH, and Hermes is the TTY agent.  Serial is the
+    # headless console; the screen stays as a fallback.  There is no
+    # guest entry and no Python LIT interface.
+    common = ("root=PARTUUID=%s rw console=tty0 console=ttyS0,115200n8 "
+              "ip=dhcp loglevel=7 sysrq=0 init=/init fbcon=font:VGA8x8"
               % part_uuid)
     entries = [
         "menuentry 'Run LIT' --class linux {\n"
         "    insmod part_gpt\n"
         "    insmod ext2\n"
         "    search --no-floppy --fs-uuid --set=root %s\n"
-        "    linux /boot/vmlinuz-%s %s lit.guest.run=1\n"
+        "    linux /boot/vmlinuz-%s %s\n"
         "    initrd /boot/linuxlit-%s.img\n"
         "}\n" % (fs_uuid, KVER, common, KVER),
     ]
-    if os.path.exists(NEWROOT + GUEST_IMAGE):
-        entries.append(
-            "menuentry 'Install guest OS in QEMU' --class linux {\n"
-            "    insmod part_gpt\n"
-            "    insmod ext2\n"
-            "    search --no-floppy --fs-uuid --set=root %s\n"
-            "    linux /boot/vmlinuz-%s %s lit.guest.install=1 "
-            "lit.guest.image=%s\n"
-            "    initrd /boot/linuxlit-%s.img\n"
-            "}\n" % (fs_uuid, KVER, common, GUEST_IMAGE, KVER))
     text = ("set default=0\nset timeout=3\nset timeout_style=menu\n"
             "set gfxmode=1920x1080x32,1600x900x32,1280x720x32,1024x768x32,auto\n"
             "set gfxpayload=keep\n"
-            "insmod all_video\n\n"
+            "insmod all_video\n"
+            "insmod serial\n"
+            "if serial --unit=0 --speed=115200; then\n"
+            "    terminal_input console serial\n"
+            "    terminal_output console serial\n"
+            "fi\n\n"
             + "\n".join(entries))
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(text)
@@ -723,6 +693,12 @@ def add_efi_entry(dev):
 
 
 def prompt_remove_usb(info):
+    if karg("lit.build") == "1":
+        # The build medium just installed the kernel this machine compiled.
+        # Reboot into it; the boot order (USB vs internal disk) is the
+        # firmware's job.
+        say("build install complete; rebooting into the new kernel")
+        return True
     if karg("lit.install.erase") == "1":
         # No keyboard, no loop: power off and let the human unplug the
         # medium.  Booting the installer again would erase the same disk.
@@ -769,14 +745,13 @@ def run(spec):
         if not confirm(info):
             say("aborted; the disk was not touched")
             return False
-        p1, p2, p3, root_uuid = make_partitions(info["path"])
-        make_filesystems(p1, p2, p3)
+        p1, p2, root_uuid = make_partitions(info["path"])
+        make_filesystems(p1, p2)
         mount_target(p1, p2)
         try:
             copy_rootfs()
             install_kernel()
             make_boot_initramfs(NEWROOT + "/boot/linuxlit-" + KVER + ".img")
-            prepare_guest(p3)
             fs_uuid = fsuuid(p2)
             install_grub()
             write_grub_cfg(fs_uuid, root_uuid)

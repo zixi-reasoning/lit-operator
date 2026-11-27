@@ -28,7 +28,7 @@ absolute wall clock — behind.
 The second idiot is LIT.
 
 It eats Python's high-level bytecode. A whole callable, a code object, raw
-bytes, an ELF, a live PID, even QEMU's instantiated 16-bit code units: they
+bytes, an ELF, a live PID, any 16-bit code-unit stream: they
 all enter the same dumb door and come out as one VF machine run over 64-bit
 symbols. It runs them in at most 65 strict-less steps, broadcast across
 1024 lanes.
@@ -57,8 +57,11 @@ The array does not grow.
 LIT runs the high-level bytecode.
 The CPU drives the Linux kernel to run LIT's low-level bytecode.
 The kernel is the first operator layer.
-The only userland above it is `/init` + `/lit`, the second idiot.
-QEMU is the guest's machine.
+The entry above it is a C `/init`; it mounts, switch-roots, and enters
+the Python world.  Python controls the system and the disk install, and
+calls the C engine `litc` for LIT computation.  `litc --python` ingests
+Python 16-bit code units into the same VF machine.  There is no Python
+LIT interface and no QEMU.
 
 Two idiots together beat Zhuge Liang.
 
@@ -75,9 +78,8 @@ The product statement is simple: run our algebraic structure on Linus's
 kernel. 1+1>3. 1+1>NVIDIA. Wall-clock absolute time is the only judge.
 
 The algebraic structure is ticked by the physical crystal — the quartz,
-`CLOCK_MONOTONIC` — not by QEMU's internal timer. In feed mode QEMU is
-paused with `-S`; the host ticks the guest RAM in place. The state stays in
-memory; a guest of G bytes costs G, not 2G.
+`CLOCK_MONOTONIC`. The C engine executes the bytecode directly on the
+kernel; there is no guest VM and no emulated clock.
 
 ## 5. The residual lesson
 
@@ -222,6 +224,25 @@ wall clock.
 
 Until that is done, there is no performance claim.
 After it is done, the clock is the only judge.
+
+## 12. The headless agent
+
+The box has no screen. It has one wire: Ethernet. The kernel gets an
+address by DHCP before any userland runs; C init writes the nameservers;
+the Python world starts Dropbear, prints the address on the serial
+console, and execs Hermes. SSH is the wire: `ssh root@<box>` lands in
+the agent TUI, and `ssh -t root@<box> /bin/sh` is the plain BusyBox
+shell behind it.
+
+Hermes starts from a fresh home: no Mac config, no history, no keys.
+The only identity is `SOUL.md`: be warm, be patient, never swear, match
+the user's language. The source is an upstream git checkout, so it does
+not try to build a managed runtime at boot; its dependencies live in
+the rootfs Miniconda.
+
+The first idiot still runs the machine. The second idiot still runs the
+program. The agent is the mouth; the C engine is the algebra. The wire
+is one Ethernet cable, and the screen is wherever the user is.
 
 ---
 

@@ -4,34 +4,26 @@ This repository is **Lit**: the LIT Operator project.
 
 ## What it is
 
-A Python-facing compute backend. One CPython extension `.so` owns the
-machine; Python only feeds it.
+A C compute engine with a Python agent as the world's front door:
+**no guest VM and no Python LIT interface**.  The LIT interface is
+**C**: `lit/lit_core.h` is the engine API, `lit/lit_core.c` has no
+CPython dependency, and `litc` is the C-only engine.  `litc` reads LIT
+bytecode or a raw Python 16-bit code-unit stream (`litc --python`) and
+runs the VF machine.  There is no CPython, no Python package, and no
+Python glue.  The installed machine is a headless agent: one Linux
+kernel (Ethernet, NICs, `ip=dhcp`), `/init` (C), `/lit` (C),
+`/usr/bin/litc` (C), BusyBox (the one shell/toolbox), Dropbear (SSH),
+and a Python world (`world.py`) that starts SSH and execs Hermes.
+Hermes is the agent, not a LIT interface; its home is fresh
+(`/root/.hermes`) and seeded with a gentle `SOUL.md`.  A Mac or other
+host uses the box over Ethernet+SSH; the box has no monitor, and UTF-8
+Chinese is input and rendered on the client.  There is no Python LIT
+interface, no QEMU, no guest OS, no P3, and no second compute engine.
 
 Two idiots: the CPU executes the low-level bytecode; LIT executes the
-high-level Python bytecode.  The CPU drives the Linux kernel (the first
-operator layer), and the only userland above it is `/init` + `/lit`
-(the second idiot), with QEMU as the guest's machine.  LIT runs Python's
-whole-object bytecode in <=65 strict-less steps; `lit flat` gives the
-64x apply (`F^64`).  Not Apple-exclusive: any x86 Linux kernel, upstream
-or `KERNEL_SRC`, plus the LIT userland; the operation level is Apple
-(KISS, one dumb interface), not the hardware.
-
-Do not change Linus's kernel: Linux dispatches one userland program to
-all physical devices and squeezes the hardware; that part is done and is
-not ours to compete with.  LIT is the algebraic processor on top: VF
-graph, strict-less Hamming, <=65 steps, lit flat's F^64 64x apply.  The
-product is the algebraic structure on the CPU: 1+1>3, 1+1>NVIDIA, with
-wall-clock absolute time as the only judge.  The CPU is not dumb -- it
-is the Turing machine, and the GPU also goes through the CPU; a faster
-GPU cannot save a CPU that cannot keep up.
-
-The LIT's algebraic structure is ticked by the physical host clock (the
-crystal/quartz, `CLOCK_MONOTONIC` via `_clock_word`), not by QEMU's
-internal timer.  QEMU is the guest's machine; in feed mode it is paused
-(`-S`) and the host ticks the guest RAM in place.  The CPU is the
-motherboard scheduler; a CUDA GPU is an add-on; CPU+GPU can be 1+1>bigger,
-but a downclocked CPU makes the whole motherboard -- and the absolute
-wall-clock -- fall behind.
+high-level bytecode.  The CPU drives the Linux kernel (the first
+operator layer).  The core is C; Python code units are one input
+stream, not a runtime.
 
 - **VF state**: `V` and the wiring (`src`, `gain`, `weight`) live in the
   same table.
@@ -46,305 +38,237 @@ wall-clock -- fall behind.
   mask to `2^L`.  One symbol is one uint64, `1 <= L <= 64`.  The slot
   count `n` is a separate dimension (32 product slots).
 
-## The operator is brainless
+The algebraic structure is ticked by the physical host clock
+(`CLOCK_MONOTONIC` via `_clock_word`), not by an emulator's internal
+timer.  The CPU is the motherboard scheduler; a CUDA GPU is an add-on;
+CPU+GPU can be 1+1>bigger, but a downclocked CPU makes the whole
+motherboard -- and the absolute wall-clock -- fall behind.
 
-CPython compiles everything to bytecode; a code unit is uniformly 16
-bits (3.11+ inline caches are 2-byte units too). One code unit is one
-LIT variable: the opcode goes straight into V, the same VF graph runs
-over every variable, and the whole stream is broadcast over **1024
-lanes**. No packing, no width search.
+## The C interface
 
-```python
-r = lit.operator(lambda x: x * 6)   # also fn.__code__ or co_code
-r.words, r.state, r.distances       # 16-bit variables, 1024 clusters
+The interface is `lit/lit_core.h`: VF state, reconnect, strict-less
+Hamming, the L mask, clusters, the six-item lit-flat sequence, and the
+LIT bytecode VM.  `lit/lit_core.c` is the engine; it has no CPython
+dependency and no facade logic.
+
+```sh
+litc [-n slots] [-k clusters] [-L bits] [file]      # LIT bytecode
+litc --python [-k lanes] [-t ticks] codeunits.bin   # Python code units
+lit bytecode ...                                    # C dispatcher -> litc
 ```
 
-There is no classifier, no supported subset, no CPython fallback, no
-argument binding. Callable, code object and raw bytes are the same
-entry. `litmachine(..., L=...)` is the one machine interface: one
-uint64 symbol, `1 <= L <= 64`. Do not add a "which AST is supported"
-brain back, and do not add a wide multi-word machine back.
+`litc --python` is the C ingest: one Python 16-bit code unit is one LIT
+variable, `L=16`, wired as the shift graph (slot i reads i-1) and
+broadcast over `lanes` clusters.  It computes the VF state and the
+strict-less distances; it is not a CPython VM.  The raw code-unit
+stream can be produced by any frontend; no CPython is involved.
 
-## No frame-evaluation takeover
+The agent layer is Python (Hermes), not a LIT interface.  Hermes is a
+general Python agent; it may call `/usr/bin/litc` when it wants LIT
+computation, but the model API, the shell, and the agent's outputs are
+the agent's, not LIT's.  The C engine still runs only LIT bytecode or
+code-unit ingests; no Python LIT API exists.
 
-Frame evaluation is CPython's internal scheduling, not the ABI. The
-final execution end has only the LIT machine as its one ABI; do not hook
-`_PyInterpreterState_SetEvalFrameFunc`, do not install a mini-evaluator,
-and do not add `takeover`/`release`/`takeover_stats`/`eval`. The
-delivered interface was rolled back on 2026-11-24 as superfluous.
+`lit flat` is the six-item graph sequence `F^2, F^4, F^8, F^16, F^32,
+F^64`; one tick applies the last item (F^64).  6 is the optimal
+operation and a static constant (`LIT_FLAT`); do not touch it.
 
-## System disk and QEMU
+## Semantic honesty
 
-The installed disk has three territories; only the last is visible to the
-guest:
+The C engine runs LIT bytecode; `litc --python` ingests Python 16-bit
+code units into the VF machine.  It does not implement CPython's opcode
+semantics and does not produce the Python program's result; the output
+is LIT's state and strict-less distances.  The 65-step bound is the
+operator's strict-less lattice bound, not a universal Python execution
+bound.  Running Python semantics without CPython would require a
+CPython-compatible VM in C or a translator to LIT bytecode; this engine
+is not that.  Keep semantic and performance claims falsifiable.
+
+## Boot and disk
+
+The installed disk has two territories:
 
 ```text
-p1   1 GiB vfat   LITEFI     ESP / GRUB
-p2   fixed ext4   LITROOT    LIT rootfs, upstream kernel, guest image
-p3   rest   raw   LITGUEST   the one whole disk exposed to QEMU
+p1  1 GiB vfat  LITEFI    ESP / GRUB
+p2  rest ext4   LITROOT   the LIT rootfs, kernel, and bytecode programs
 ```
 
-QEMU receives LITGUEST as an AHCI/SATA whole disk (`/dev/litguest` in the
-sealed `/dev`); a guest installer sees one blank disk and can partition it
-freely.  P1/P2 are never attached.  The root-exposure file (default off)
-additionally attaches LITROOT read-only as a second SATA disk and appends
-the lit-operator window to the feed; without that file the operator is
-invisible.
+There is no P3 and no guest disk.  `/init` is C and PID 1: it mounts the
+pseudo filesystems, performs the early switch-root, and enters Python.
+Install mode runs the Python installer (`install.py`) under C init;
+system mode runs the Python world (`world.py`).  The kernel gets
+Ethernet via `ip=dhcp` before any userland runs; the C init copies the
+nameservers from `/proc/net/pnp` into `/etc/resolv.conf`.  The world
+starts Dropbear on port 22, prints the DHCP address on the serial
+console, then execs Hermes (`hermes --cli`).  The SSH login shell is
+`/opt/lit/agent-shell`, which runs the same Hermes TUI; a plain shell is
+`ssh -t root@<box> /bin/sh`.  Root's one-time SSH password is `lit`.
+The box is headless: the serial console is the local screen, and the
+Mac/terminal client supplies the IME, font, and UTF-8 rendering.  A
+`lit.program` karg can instead boot the C engine directly:
 
-The kernel is built from upstream Linux (`KERNEL_REF=stable` for the
-latest stable, `KERNEL_REF=master` for Linus's nightly, or `KERNEL_SRC`
-for an existing tree).  No distro kernel, config, or patch is copied; the
-build host's distro supplies the toolchain only.  `build.sh` writes the
-upstream version to `build/kver`; `mkiso.sh`/`mkdisk.sh`/`stub.sh` use it.
+```text
+linux /boot/vmlinuz-$kver root=PARTUUID=... rw console=tty0 \
+      loglevel=7 sysrq=0 init=/init
+initrd /boot/linuxlit-$kver.img
+```
 
-The rootfs is the minimal LIT userland: Miniconda CPython, QEMU, the lit
-extension; no busybox, no distribution, no init system.  The guest runs
-fully emulated: TCG `-cpu max` on the serial console (`-display none
--serial stdio`), never KVM and never a physical device.  `Run LIT`
-defaults to guest run.  `lit.feed=1` remains the LIT-only diagnostic:
-QEMU is paused with `-S` and `feed_guest` ticks the guest RAM mapping in
-place — the state stays in memory, a guest of G bytes costs G, not 2G;
-`d` is the strict-less Hamming.  `lit.feed.compact=1` keeps the old
-RAM+BIOS/ROM+operator compact window for comparison.  Root exposure is
-the P2 read-only SATA disk, not a copied window.  The product menus
-carry no feed entry.
+- **install**: `lit.install=DEV|auto` -> `install.py` writes P1/P2.
+  The install initramfs is generated from the installed rootfs; the ISO
+  install entries pass `lit.install.erase=1`, power off after the write,
+  and require USB removal.  A manual `lit.install` still needs `ERASE`.
+- **early**: `root=PARTUUID=...` -> mount LITROOT, move the pseudo
+  filesystems, pivot_root (chroot fallback), exec the installed `/init`.
+- **system**: `/init` mounts `/proc`, `/sys`, `/dev` (devtmpfs), `/run`,
+  `/tmp`; then execs the Python world (`world.py`).  Python drives the
+  filesystem and can call the C engine (`/usr/bin/litc`) whenever it
+  wants LIT computation.  There is no Python LIT interface, no sealed
+  `/dev`, no QEMU nanny, no feed path.
 
-The feed diagnostic can pass `lit.feed.panel=1`; `init` runs `htop` (or
-`top`) as a console child while the feed runs, and `lit.htop(fn)` runs
-the operator under the same tool.  There is no custom Python UI: Python
-is the dumb execution port, htop is the screen.  There is no guest
-instruction decoding, no AST classifier, and no second compute engine.
-
-The ring is forward and in place: one uint64 array, `next[i] = V[i-1]`,
-`d = Σ popcount(old & ~next)` — the binary strict less, never `<=`.  The
-ring is a rotation, not a strict-less knot; `|D| < 65` does not apply to
-it.  `lit.operator` still accepts an ELF path or a live PID for debugging;
-the live-PID path feeds the whole process and is not the boot path.
+The boot initramfs is generated from the installed rootfs, so there is
+no second image to keep in sync.  The product menu has one entry,
+`Run LIT`; there is no guest entry and no feed entry.
 
 ## Build, install, run
 
 ```sh
-./stub.sh                    # img/ -> upstream kernel -> install/live ISO
+./stub.sh                    # upstream kernel -> C core + /lit + litc -> install/live ISO
 ./stub.sh --flash /dev/diskN # ... and write the one-time install medium (asks FLASH)
-./stub.sh --disk --flash /dev/diskN  # ... or a ready P1/P2/P3 system disk
-./linuxLIT/build.sh          # upstream kernel + rootfs + install initramfs
+./linuxLIT/build.sh          # upstream kernel + native /lit host + rootfs + install initramfs
 ./linuxLIT/mkiso.sh          # hybrid install+live ISO (dd to USB)
-./linuxLIT/mkdisk.sh         # raw P1/P2/P3 system disk image
-./linuxLIT/boot-test.sh      # QEMU installer smoke on a scratch disk
+./linuxLIT/run.sh            # chroot into the rootfs
 ```
 
-The stub is the mimetic front door: put the OS image you want in `img/`
-(e.g. the Alpine virt ISO); `stub.sh` scans it, fetches the upstream Linux
-source to `.linuxLIT/linux` (`KERNEL_REF=stable|master`, or `KERNEL_SRC=tree`),
-builds the kernel and the LIT userland, and assembles the install/live ISO.
-The USB is one-time install media: boot it on the host and the installer
-writes P1/P2 to the host disk and P3 = the rest of that disk (1 TB or
-800 TB, it does not matter).  `--disk` builds a ready P1/P2/P3 system disk
-instead (a self-contained system on the USB itself; P3 sized by
-`--system-size`, auto from the flash device).  The host's remaining space
-is never baked into the install medium.
-The build runs natively on Linux x86_64, or in a Linux x86_64 container
-(Docker/Podman) on macOS/ARM; `linuxLIT/Containerfile` is the toolchain image.
-The container is the toolchain only: the kernel is the first operator layer,
-and the only userland is `/init` + `/lit` (the LIT ABI), with no distro.
-On a container host `LIT_MARCH` defaults to `x86-64-v3`; use
-`x86-64-v2` for the i3 floor, or run natively on the R9 for `-march=native`.
-The macOS flash path is `diskutil unmountDisk` + `dd` to `/dev/rdiskN`.
-`install-grub.sh` is a dev-only host-chroot shortcut guarded by `LIT_DEV=1`.
-
-## Installed machine
-
-```text
-p1  1 GiB vfat  LITEFI     ESP / GRUB (BOOTX64.EFI)
-p2  fixed ext4  LITROOT    /: LIT rootfs, /boot/vmlinuz-$kver,
-                           /boot/linuxlit-$kver.img, /opt/lit/guest.img
-p3  rest raw    LITGUEST   no host filesystem; QEMU's whole SATA disk
-```
-
-The final GRUB menu has `Run LIT` (default 0), `Run LIT (feed,
-diagnostic)`, and, when the guest image is present, `Install guest OS in
-QEMU`:
-
-```text
-linux /boot/vmlinuz-$kver root=PARTUUID=... ro console=tty0 \
-      loglevel=7 sysrq=0 init=/init lit.guest.run=1
-initrd /boot/linuxlit-$kver.img
-```
-
-The boot initramfs is generated from the installed rootfs; the installer
-writes P1/P2/P3 and leaves P3 raw.  `/init` is PID 1 (Miniconda CPython);
-the machine is the C extension.  Stages:
-
-- **install**: `lit.install=DEV|auto` -> `install.py` enumerates whole
-  disks, excludes the install medium/removable/mounted/too-small disks,
-  asks for a numbered choice when needed, and requires the word `ERASE`.
-  It writes P1/P2/P3, copies the rootfs, installs GRUB, records the EFI
-  entry, and reboots.  `lit.test=1` skips only the USB-removal gate for
-  QEMU.
-- **early**: `root=PARTUUID=...` -> mount LITROOT, move the pseudo
-  filesystems, pivot_root (chroot fallback), exec the installed `/init`.
-- **system**: mount efivarfs, find LITGUEST/LITROOT, seal `/dev` to
-  `/dev/litguest` (+ `/dev/litroot` only when exposed), then run the
-  guest (TCG/AHCI) or the explicit feed.
-
-Boot input is not read by PID 1: signals are ignored, QEMU runs in its
-own session, `sysrq=0`.  A key at boot cannot leave the nanny.
-
-The 2026-11-24 paused-feed observation (512 MiB, 67,149,824 words, 4
-mappings, d0 = last_d = 298,563, ~1.2 s/pass) and the 2026-11-25 ring
-measurements are the compact-window feed history; the default is now
-in-place guest RAM, and the default system mode is guest run.
-`/lit` is the Miniconda interpreter with `/opt/lit` on `PYTHONPATH`;
-the installed source tree lives at `/opt/lit/repo`.
-
-```sh
-./stub.sh                       # img/ -> upstream kernel -> install/live ISO
-./linuxLIT/mkiso.sh             # hybrid install+live ISO (dd to USB)
-./linuxLIT/mkdisk.sh            # raw P1/P2/P3 system disk image
-./linuxLIT/run.sh               # chroot into the rootfs
-```
+`stub.sh` fetches upstream Linux (`KERNEL_REF=stable|master`, or
+`KERNEL_SRC=tree`), builds the kernel with `linuxLIT/kernel.config`,
+builds the C core, the `/lit` dispatcher, and `litc`, then assembles the
+install/live ISO with BusyBox (the one shell), Dropbear (SSH), and a
+fresh upstream Hermes checkout.  Hermes's Python dependencies are
+installed into the rootfs Miniconda; the source keeps its `.git` and is
+treated as a developer checkout, so the box does not run the managed
+`uv sync`.  The box gets a fresh `/root/.hermes` containing only the
+gentle `linuxLIT/SOUL.md` persona; the Mac's config, history, memories,
+and keys are never copied.  `HERMES_SRC` mounts an existing checkout
+instead of fetching upstream; `HERMES_REF` pins a git ref.  The USB is
+one-time install media: boot it on the host, the installer writes
+P1/P2, and after `Run LIT` the box is reachable as
+`ssh root@<box-ip>` (password `lit`).  The build runs natively on Linux
+x86_64, or in a Linux x86_64 container (Docker/Podman) on macOS/ARM;
+`linuxLIT/Containerfile` is the toolchain only.  The container is not
+the product, and QEMU is not part of the product.
 
 Why upstream Linux, not a distro: the kernel comes from kernel.org or
-torvalds/linux and is built with `linuxLIT/kernel.config`; the native host
-or the Debian build container supplies only the toolchain (gcc/make, GRUB,
-QEMU).  No distro kernel, config, or patch is copied into the product.
-The kernel is the first operator layer: the only userland above it is
-`/init` + `/lit` (the LIT ABI), Miniconda CPython + QEMU + the LIT
-extension, not a distribution.
+torvalds/linux and is built with `linuxLIT/kernel.config`; the native
+host or the Debian build container supplies only the toolchain
+(gcc/make, GRUB, xorriso).  No distro kernel, config, or patch is
+copied into the product.  The kernel is the first operator layer: the
+only userland above it is `/init` + `/lit` + `litc` (the LIT ABI); the
+core is C.  Miniconda remains only for the `/init`/`install.py` boot
+nanny, not as a LIT interface or a distribution.
 
 ## Layout
 
 | path | role |
 |---|---|
-| `lit/_lit.c` | C machine: VF table, reconnect, Hamming, L mask, clusters, LIT bytecode VM, forward in-place `ring_tick` |
-| `lit/__init__.py` | Python API: `litmachine`, `step`, `run`, bytecode assembler, `execute`; one `LitMachine` with a uint64 symbol |
-| `lit/ingest.py` | CPython 16-bit code units -> LIT variables, shift graph |
-| `lit/program.py` | ELF / live-PID debug feed; `feed_guest` ticks the guest RAM in place (compact window optional), `expose` gates the compact operator window |
-| `lit/operator`/`lit` | the one universal entry: callable/code/bytes/ELF/PID; `ticks=0` walks at most L+1 (17 bytecode, 65 whole) and halts at d=0 |
-| `lit/_operator.py` | `lit.operator`: the brainless entry for bytecode, ELF, and live PIDs |
-| `linuxLIT/init` | PID 1: installer stage, early switch-root, system nanny; TCG/AHCI, root exposure, guest run/feed |
-| `linuxLIT/install.py` | P1/P2/P3 installer: P3 raw LITGUEST, auto disk selection, ERASE, GRUB, EFI |
-| `linuxLIT/build.sh` | upstream Linux source + rootfs + install initramfs; writes `build/kver` |
-| `linuxLIT/kernel.config` | minimal upstream kernel fragment |
-| `linuxLIT/Containerfile` | Debian linux/amd64 build toolchain for `stub.sh` on macOS/ARM; not the product |
+| `lit/lit_core.h` | the C interface: VF state, reconnect, strict-less Hamming, clusters, LIT bytecode, `lit_ring_tick` |
+| `lit/lit_core.c` | the C engine; no CPython dependency, no facade |
+| `lit/litc.c` | `litc`: the C-only engine for LIT bytecode and raw Python 16-bit code units (`--python`); no libpython |
+| `lit/main.c` | C dispatcher: `lit bytecode` execs `litc`; no CPython |
+| `linuxLIT/init.c` | PID 1 C init: mount, early switch-root, enter Python (install.py or world.py) |
+| `linuxLIT/world.py` | the Python world: starts Dropbear, prints the DHCP address, execs Hermes; fallback REPL, `install()`, calls the C engine `litc` |
+| `linuxLIT/agent-shell` | SSH login shell: execs `hermes --cli`; a gentle agent TTY, not a bare shell |
+| `linuxLIT/SOUL.md` | the fresh `/root/.hermes/SOUL.md` persona seeded by `build.sh`: warm, no profanity, matches the user's language |
+| `linuxLIT/install.py` | Python P1/P2 installer: Python controls disk selection, ERASE, GRUB, EFI |
+| `linuxLIT/build.sh` | upstream Linux source + C core + `/lit` + `litc` + BusyBox + Dropbear + Hermes + fresh SOUL + rootfs + install initramfs; writes `build/kver` |
+| `linuxLIT/kernel.config` | minimal upstream kernel fragment: INET/NIC/IP_PNP_DHCP + the first operator layer |
+| `linuxLIT/Containerfile` | Debian linux/amd64 build toolchain for `stub.sh` on macOS/ARM: gcc/GRUB/xorriso + busybox-static/dropbear-bin; no QEMU; not the product |
 | `linuxLIT/mkiso.sh` | hybrid install+live ISO |
-| `linuxLIT/mkdisk.sh` | raw P1/P2/P3 system disk image |
-| `linuxLIT/install-grub.sh` | dev-only host GRUB shortcut (`LIT_DEV=1`) |
-| `linuxLIT/boot-test.sh` | QEMU installer smoke test on a scratch disk |
 | `linuxLIT/run.sh` | chroot into the rootfs |
-| `linuxLIT/lit` | the `/lit` root command: Miniconda Python wired to the LIT backend |
-| `stub.sh` | `img/` -> upstream kernel + LIT userland -> install medium; native Linux x86_64 or Docker/Podman; `--flash`, `--disk`, `--system-size` |
-| `img/` | user OS images; gitignored |
+| `stub.sh` | upstream kernel + C core + `/lit` + `litc` + BusyBox/Dropbear + fresh upstream Hermes -> install medium; native Linux x86_64 or Docker/Podman; `HERMES_SRC`/`HERMES_REF`; `--flash` |
+| `img/` | build output (the ISO); no guest images |
 | `DESIGN.md` | the Lit design document |
 
 ## Invariants
 
-- The `.so` owns the machine; Python only feeds it.
-- VF struct + reconnect + Hamming are the product; everything else is
-  plumbing.
+- The C core owns the VF state; nothing else feeds it.  VF struct +
+  reconnect + Hamming are the product; everything else is plumbing.
+- LIT's interface is C (`lit_core.h`).  `litc` links no libpython;
+  there is no Python LIT interface.  `/init` is C and enters Python;
+  Python is the world/installer, not a LIT API.
 - One program on the CPU: the operator.  The high-level work above it
-  should be digested into VF state, not left to the CPU; QEMU is the
-  machine the operator carries, not a second workload to tune.
-  Passthrough, KVM and device-model tweaks are second-hand hardware:
-  they change the guest's illusion, not the absolute wall clock
-  (`CLOCK_MONOTONIC` via `_clock_word`).  Guest run (TCG) is the
-  compatibility path for installing/running a real OS; the feed is the
-  operator's own path.
-- The kernel is the first operator layer: upstream Linux, no distro
-  kernel and no distro userland; above it there is only `/init` + `/lit`
-  (the LIT ABI) and QEMU for the guest.  The kernel is the cyber mapper,
-  not a distribution, and it does not attach peripherals it does not
-  need.  The build container (`linuxLIT/Containerfile`) is the toolchain
-  only, never the product.
+  is digested into VF state, not left to the CPU; there is no second
+  compute engine.
 - lit flat: the machine wraps one VF graph into the six-item graph
   sequence `F^2, F^4, F^8, F^16, F^32, F^64` by the local recurrence
   `G_{i+1}=G_i∘G_i`; one tick applies the last item (F^64).  6 is the
-  optimal operation; do not touch it.  6 is a static constant
-  (`LIT_FLAT`); do not touch it.  This is function composition into a
-  heap, not numeric power and not floating point.  The Python side and
-  the system side do not change; `lit.operator` is still the one dumb
-  interface.
+  optimal operation and a static constant (`LIT_FLAT`); do not touch it.
+  This is function composition into a heap, not numeric power and not
+  floating point.
 - Python bytecode: one 16-bit code unit is one LIT variable, broadcast
   over 1024 lanes; no width choice, no packing, no classification.
-- System disk: P1 ESP + P2 LITROOT + P3 LITGUEST; P3 is the only whole
-  disk QEMU sees, via AHCI/SATA. P1/P2 are never attached; the root
-  exposure file is the only way to attach P2 read-only and append the
-  operator window. No guest instruction decoding, no AST classifier, no
-  second compute engine.
-- The feed ring is forward and in place: one uint64 array is the guest
-  RAM mapping (or the compact RAM+BIOS/ROM window when
-  `lit.feed.compact=1`), `next[i] = V[i-1]`,
-  `d = Σ popcount(V[i] & ~next[i])` — the binary strict less, never
-  `<=`. No snapshot array and no src/gain/weight tables on this path.
-  Guest RAM is `MemTotal - 3 GiB` (`lit.guest=NG` overrides). Guest run
-  is fully emulated (TCG `-cpu max`, serial console); feed is
-  `lit.feed=1`.
-- Storage: exactly one writable guest device, the raw LITGUEST partition
-  (`/dev/litguest`), attached to QEMU as a whole AHCI/SATA disk; no
-  qcow2, no host filesystem bind, no LITFS9.img. In feed mode the
-  in-place ring writes the guest RAM mapping itself; the compact
-  RAM+BIOS/ROM+operator window is `lit.feed.compact=1`, and the root
-  exposure file gates the P2 read-only SATA disk.
-- Installation runs once, from RAM, from the install initramfs
-  (`lit.install=DEV|auto`); it writes P1/P2/P3. The ISO install entries
-  pass `lit.install.erase=1`: no keyboard, auto-erase, then power off so
-  the medium can be removed (booting the installer again would erase the
-  same disk). A manual `lit.install` still needs the typed `ERASE`. The
-  boot initramfs is generated from the installed rootfs, so there is no
-  second image to keep in sync.
-- Boot input is not read by PID 1: `/init` ignores SIGINT/SIGQUIT/
-  SIGTSTP/SIGHUP/SIGTERM, QEMU runs in its own session, and the kernel
-  line carries `sysrq=0`. A key at boot cannot leave the nanny.
-- Discrete lattice: for a strict-less knot, `|D| < 65` (64 bit positions
-  + the final halt tick; +1 worst). The ring placeholder is a rotation,
-  not a strict-less knot, so its d can stay constant; do not claim the
-  bound for the ring.
-- QEMU is the guest's machine, fully emulated: TCG `-cpu max` only (no
-  KVM, no CPU passthrough), and the guest + its installer run on the
-  serial console (`-display none -serial stdio`; the guest kernel uses
-  console=ttyS0). The product menu has no feed entry. No second compute
-  engine, no guest instruction decoder.
-- Fully emulated, always: no VFIO, no physical devices, no IOMMU
-  groups. QEMU is the cyber hub that LIT carries; every device inside it
-  is QEMU's own model. The disk is the one seam: LITGUEST is the only
-  whole disk QEMU sees; P1/P2 are never attached.
-- The installed GRUB has `Run LIT` (default 0) and, when
-  `/opt/lit/guest.img` exists, `Install guest OS in QEMU`. `Run LIT`
-  boots the installer medium while LITGUEST is still blank, so one
-  entry both installs the guest OS and, afterwards, runs it. The ISO
-  has install + live entries; the current distro's GRUB only carries
-  the dev-only install entry.
-- The kernel is upstream Linux (`KERNEL_REF=stable|master`, or
-  `KERNEL_SRC`), built by `build.sh`; no distro kernel/config is copied.
-- Diagnostics use the system tool: the feed diagnostic calls htop/top
-  directly; no stdlib panel, no psutil, no extra daemon.  The product
-  menus carry no feed entry.
-- The operator is the one interface: `lit.operator` (and `lit /path`)
-  accepts callable/code/bytes/ELF/PID; `ticks=0` is the strict-less
-  bound (≤17 bytecode, ≤65 whole program) and the machine halts at d=0.
-  There is no per-program port; `lit /usr/bin/htop` is the same entry as
-  a lambda.
-- CPU-first democratization: the operator runs on the user's CPU and the
-  memory they have; no CUDA/GPU/remote dependency. An i3 must see an
-  effect. The first hardware gate is an i3-class machine, not the R9.
-  Guest size follows `MemTotal`; the extension is built with
-  `-march=native` on the target (cross-build with `LIT_MARCH=x86-64-v2`
-  for the SSE4.2 floor or `x86-64-v3` for AVX2); the installer QEMU
-  memory follows the host, not a hardcoded server. The guest is fully
-  emulated, so no KVM, VFIO or IOMMU group is required. 64x64/per-core/
-  register scheduling is later constrained optimization, not a new
-  mathematical core.
+  `litc --python` is the C ingest; it does not execute CPython
+  semantics.
+- The dispatcher: `/lit` is a C program; `lit bytecode` calls the
+  C-only `litc`.  There is no Python launcher and no CPython path.
+- Boot: `/init` is C; it mounts and switch-roots, then enters Python
+  (install.py for the install, world.py for the system).  The C engine
+  (`/usr/bin/litc`) is called by Python when LIT computation is wanted;
+  a `lit.program` karg can boot it directly.  There is no Python LIT
+  interface, no sealed `/dev`, and no guest disk.
+- Headless agent: Ethernet+SSH is the product wire.  The kernel gets
+  `ip=dhcp`, the C init writes `/etc/resolv.conf`, Dropbear serves SSH,
+  and the SSH login shell is `/opt/lit/agent-shell` -> Hermes.  The box
+  has no monitor; the serial console is the local screen; UTF-8 Chinese
+  is input and rendered on the client.
+- Fresh agent home: the box's `/root/.hermes` is new, seeded only with
+  the gentle `SOUL.md`; never copy a host's config, history, memories,
+  or keys into the product.  Hermes's source keeps `.git` and is a
+  developer checkout (no managed `uv sync`); its dependencies live in
+  the rootfs Miniconda.
+- BusyBox is the only shell/toolbox; Dropbear is the only SSH server;
+  root's one-time SSH password is `lit`.  No distro userland and no
+  second shell stack.
+- System disk: P1 ESP + P2 LITROOT; no P3, no LITGUEST, no QEMU.  The
+  installer writes P1/P2; the product menu has one `Run LIT` entry.
+- Upstream kernel: `KERNEL_REF=stable|master` or `KERNEL_SRC`, built by
+  `build.sh` with `linuxLIT/kernel.config`; no distro kernel or config.
+- The kernel is the first operator layer: upstream Linux, no distro
+  userland; above it there is only `/init` + `/lit` + `litc` (the LIT
+  ABI).  Miniconda is boot/install plumbing only.
+- The one interface is bytecode: `litc` (LIT bytecode, or raw Python
+  16-bit code units via `--python`); the 65-step bound is the
+  operator's strict-less bound and the machine halts at d=0.  There is
+  no per-program Python API.  The Python agent is the world, not a LIT
+  API.
+- No QEMU, no KVM, no VFIO, no IOMMU, no guest instruction decoder, no
+  guest OS.  QEMU is retired with the old VM architecture.
 - No frame-evaluation takeover: CPython frame evaluation is the host's
-  internal scheduling; lit is the final execution ABI. Do not install
+  internal scheduling; lit is the final execution ABI.  Do not install
   `_PyInterpreterState_SetEvalFrameFunc` or a mini-evaluator, and do not
-  add `takeover`/`release`/`takeover_stats`/`eval` back.
+  add `takeover`/`release`/`takeover_stats`/`eval`.
+- CPU-first democratization: the operator runs on the user's CPU and
+  the memory they have; no CUDA/GPU/remote dependency for LIT
+  computation.  The agent's model API is a separate network dependency;
+  it does not move LIT computation off the box.  An i3 must see an
+  effect.  The extension/host is built with `-march=native` on the
+  target (cross-build with `LIT_MARCH=x86-64-v2` for the SSE4.2 floor
+  or `x86-64-v3` for AVX2).  64x64/per-core/register scheduling is
+  later constrained optimization, not a new mathematical core.
+- Semantic claims stay falsifiable: `litc --python` ingests code units
+  into the VF machine; it is not a CPython interpreter and the 65-step
+  bound is not a Python execution bound.  Hermes is a Python agent; its
+  model outputs are not LIT semantics.
 - Unsupported ideas stay out of the build; the causal record is kept
   internally, not as a repository memo directory.
 
-## Retired x86 LIT SoC
+## Retired
 
-The previous QEMU/x86 LIT SoC project was removed on 2026-11-24 and its
-archive was deleted at the user's request; only the assistant's causal
-memory remains. Do not add an external memo directory back. The host
-`/boot/lit-runtime-*.img` and the GRUB `LIT SoC` entry are retired by
-`linuxLIT/install-grub.sh` when it runs.
+The guest VM architecture (QEMU, TCG/AHCI guest, LITGUEST P3, feed,
+root exposure, SeaBIOS, QMP/passt) was removed on 2026-11-27.  The
+CPython embedding/facade (`lit python`, `_lit.c`, `lit-python`, the
+Python package) was removed on 2026-11-27 as well.  Do not add QEMU, a
+guest disk, a feed path, a VM menu entry, or a Python LIT interface
+back.  The
+previous QEMU/x86 LIT SoC project was removed on 2026-11-24; its archive
+was deleted at the user's request.  Do not add an external memo
+directory back.

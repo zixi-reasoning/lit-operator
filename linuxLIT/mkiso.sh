@@ -3,9 +3,9 @@
 #
 # mkiso.sh takes the two idiots built by build.sh and packs them into one
 # hybrid install/live ISO: the first idiot (the upstream Linux kernel)
-# and the second idiot (the LIT userland: Miniconda + CPython + lit, with
-# /init + /lit as the only ABI above the kernel).  The ISO carries the
-# LIT rootfs, not a distro.
+# and the second idiot (the C LIT core + /lit + litc, with the C init
+# that enters the Python world/installer).  The ISO carries the LIT
+# rootfs, not a distro.
 #
 #   ./linuxLIT/mkiso.sh                 # build (stable upstream kernel)
 #   KERNEL_REF=master ./linuxLIT/mkiso.sh
@@ -14,7 +14,7 @@
 # BIOS + UEFI El Torito, dd-able to a USB stick: burn it, boot it, and
 # the two idiots spread to any x86 machine.  The install entry passes
 # lit.install=auto + lit.medium=LABEL=LITINSTALL; the live entry boots the
-# same rootfs in system mode (guest on LITGUEST, no host OS).
+# same rootfs in system mode (C init -> Python world, no host OS).
 #
 # Not Apple-exclusive: any x86 Linux kernel (upstream stable/master, or
 # KERNEL_SRC) plus the LIT userland is enough; the operation level is
@@ -85,24 +85,29 @@ if serial --unit=0 --speed=115200; then
     terminal_output console serial
 fi
 
+menuentry 'Build LIT on this machine' --class linux {
+    linux /boot/vmlinuz-$kver rdinit=/init lit.build=1 lit.install.erase=1 \
+          ip=dhcp console=tty0 console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+    initrd /boot/linuxlit-install-$kver.img
+}
 menuentry 'Install Lit (screen)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          lit.medium=LABEL=$volid ip=dhcp console=tty0 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Install Lit (serial)' --class linux {
     linux /boot/vmlinuz-$kver rdinit=/init lit.install=auto lit.install.erase=1 \
-          lit.medium=LABEL=$volid console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
+          lit.medium=LABEL=$volid ip=dhcp console=ttyS0,115200n8 loglevel=7 sysrq=0 fbcon=font:VGA8x8
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, screen)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=tty0 loglevel=7 \
-          sysrq=0 lit.guest.run=1
+    linux /boot/vmlinuz-$kver rdinit=/init ip=dhcp console=tty0 loglevel=7 \
+          sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
 menuentry 'Run Lit (live, serial)' --class linux {
-    linux /boot/vmlinuz-$kver rdinit=/init console=ttyS0,115200n8 \
-          loglevel=7 sysrq=0 lit.guest.run=1
+    linux /boot/vmlinuz-$kver rdinit=/init ip=dhcp console=ttyS0,115200n8 \
+          loglevel=7 sysrq=0
     initrd /boot/linuxlit-install-$kver.img
 }
 EOF
@@ -126,7 +131,7 @@ for f in "/boot/vmlinuz-$kver" "/boot/linuxlit-install-$kver.img" \
         die "missing $f in the ISO"
 done
 zstd -dc "$initrd" 2>/dev/null | cpio -it 2>/dev/null |
-    grep -E '(^|/)(init|install\.py|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
+    grep -E '(^|/)(init|lit|litc|install\.py|world\.py|agent-shell|busybox|dropbear|build-target\.sh|modules\.list|find|du|grub2-install|mkfs\.ext4)$' \
         >/dev/null || die "install initramfs is missing a required file"
 (cd "$outdir" && sha256sum "$(basename "$out")") >"$out.sha256"
 
@@ -134,4 +139,3 @@ say "two-idiots ISO: $out ($(du -h "$out" | cut -f1))"
 say "sha256: $(cut -d' ' -f1 "$out.sha256")"
 say "burn to USB: sudo dd if=$out of=/dev/sdX bs=16M iflag=fullblock oflag=direct conv=fsync status=progress"
 say "macOS burn: diskutil unmountDisk /dev/diskN; sudo dd if=$out of=/dev/rdiskN bs=4m; sync"
-say "QEMU: qemu-system-x86_64 -machine q35 -m ${LIT_MEM:-8192} -smp 4 -cdrom $out -boot d -serial stdio -display none"
