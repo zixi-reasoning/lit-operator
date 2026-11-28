@@ -1,179 +1,107 @@
 # Lit
 
-LIT: the brainless search operator. The product is the operator and its
-DO tree, nothing above it.
+**开发中。香草算子开发中，欢迎枚举找答案。**
 
-## The two cores
+Lit 是一个“无脑”的搜索算子。产品只有两样东西：LITCORE 和香草算子
+（Vanilla operator），以及它的 DO 树。没有模型，没有神经网络，没有
+Python，没有 agent 包装。机器属于物理机器；夹在算子和金属之间的东西
+都只是 host driver，不是产品。
 
-### LITCORE — `lit/lit_core.c`, `lit/lit_core.h`
+## 两个核
 
-LITCORE is a brainless, hard-halting operator. It broadcasts the graph,
-multiplies, reduces by strict-less weighted Hamming, rewires, and
-repeats. It never interprets what a symbol or a program means.
+### LITCORE — `lit/lit_core.c` / `lit/lit_core.h`
 
-- V/F state, the L mask, clusters.
-- One tick applies F^64 (`LIT_FLAT=6`).
-- `LIT_HALT=65`: a run is one tick with early halt, never more than 65
-  even if asked.
-- Do not change the semantics.
+LITCORE 是 LIT 算子：一个无脑、硬停机的代数核心。VF 状态、重连、严格
+小于加权汉明、L mask、cluster。`LIT_FLAT=6`，一次 tick 施加 F^64；
+`LIT_HALT=65` 是硬上界，一次 run 最多 65 tick，即使请求更多也一样。
+它从不解释符号的含义：broadcast、compute、reduce、rewire、repeat。
+**语义不准动。**
 
-### Vanilla — `lit/lit_vanilla.c`, `lit/lit_vanilla.h`
+### 香草算子 — `lit/vanilla_operator.c` / `lit/vanilla_operator.h`
 
-Vanilla (原味搜索 / vanilla vanilla) is the DO operator, the discrete
-search tree over LITCORE.
+香草算子（Vanilla operator）是暴力枚举，最原始的方法。一次 DO 是一根
+wire 或一次 load；`do(X=x)` 是因果干预，不是观察。每个 DO 节点在
+state pool 里有一份机器 V；DO 树就是反事实世界树。
 
-- A DO is one wire or one load.
-- DFS enumerates the alphabet in canonical order; the tree is always
-  kept and every visited structure is remembered (second-order memory).
-- Every node carries its post-DO machine state (V, F, dist) in a state
-  arena; a backtrack is a memcpy restore, not a path replay.
-- One entry, no options. No heuristic, no model, no gradients.
+- DO node arena：稳定的分块树，指针不会因为扩容失效。
+- state pool：每个节点一份机器 V；恢复就是从池里拷贝。
+- BFS 前沿：一层就是一个普通向量；整层展开，下一层，交换。
+  没有堆，没有队首弹出，没有 DFS。
+- 没有 metadata hash，没有游戏，没有 ARC。
 
-## The ARC-AGI-3 driver — `lit/vanilla_arc.c`
+## DO 树与 C 数组
 
-`vanilla_arc` plays ARC-AGI-3 locally, with no REST and no network. It
-forks a Python bridge that owns the SDK's local `EnvironmentWrapper`
-(`Arcade(OFFLINE).make(game_id)`), and the C side owns the search.
-
-Build:
-
-```sh
-cc -O2 -std=c11 -Wall -Wextra lit/vanilla_arc.c lit/lit_core.c \
-   lit/lit_vanilla.c -o /tmp/vanilla_arc
-```
-
-Run:
-
-```sh
-/tmp/vanilla_arc ls20-9607627b [game_id ...]
-```
-
-The bridge needs the local `arc_agi` / `arcengine` SDK, `numpy`, and the
-environment files under `/tmp/environment_files` (the path is compiled
-into the bridge). One or more game ids may be given; the bridge hosts
-one environment per game, and all games share one seen tree.
-
-### Search
-
-- Each ARC level is its own tree, rooted at the level's start. There is
-  no depth parameter.
-- A* with `g` = absolute action count and `J = w - g`, where `w = +1`
-  WIN, `-1` GAME_OVER, `0` otherwise; `h = -w`, so `f = g - w`. With
-  this consistent heuristic the first WIN popped is a shortest action
-  sequence. For non-terminal states `w = 0`, so the frontier is ordered
-  by depth: the search is shortest-first BFS until a win is in reach.
-- The open list is a min-heap; the closed set is one shared seen memory
-  keyed by `(game, frame, levels, state, actions)`.
-- A WIN is returned before it can enter the seen memory: its observation
-  is also the next level's root, which must stay expandable.
-
-### Metal backend
-
-- Every observation from the bridge carries the rendered 64x64 frame.
-- The C side packs the frame into the LIT machine's V: 16 four-bit
-  symbols per 64-bit word (256 words at 64x64), `bits=64`.
-- The state key is the DO engine's mix64 fold over V, plus the game,
-  level, state, and action list. Python does no hashing.
-- An A* node is a `lit_donode` — the DO tree node — carrying the action,
-  the parent link, the depth, and a `state_id` into a metal state arena.
-  The arena stores a copy of the machine V for every node.
-- The monitor is fed from the arena. Sandbox restores, path replays, and
-  probe actions are never drawn.
-
-### Restore and the no-RESET rule
-
-- `K` records the level base (level index and score) and the root
-  observation.
-- `L` / `V` / `T` restore that base, rebuild the level from its clean
-  state, and replay the node's game actions. `T` is the search's
-  restore-only form and sends no frame; `V` sends one.
-- At `K` the bridge checks whether `set_level` alone reproduces the root
-  frame. If it does, restores use that fast path (~0.45 ms); otherwise
-  they fall back to `level_reset` (~0.9 ms). This is a level-state
-  rebuild, not a RESET action.
-- RESET (`GameAction.RESET`, id 0) is never in the player's alphabet.
-  The bridge filters it out of `available_actions` and refuses `A 0`;
-  the search skips action 0 as a last guard. No committed sequence
-  contains RESET.
-
-### Monitor
-
-A live truecolor half-block view of the main A* node on the alternate
-screen of `/dev/tty`; the picture is downsampled to fit the terminal.
-The screen shows only the node A* pops as best. The status bar shows the
-game, level, absolute committed steps, node depth, state, wins, and the
-metal state hash. Ctrl-C restores the terminal.
-
-## Weights
-
-After a level win the shortest action sequence is written to
-`vanilla_weights_<game_id>.txt` in the current directory:
-
-```
-level <index> <count> <total> <a1> <a2> ...
-```
-
-`total` is the absolute accumulated step count after that level. At
-game start the harness loads the file; if the current level has an
-entry, the main process replays it from the level root and the level is
-committed without blind search. A stale entry that fails to win is
-discarded and the level is searched. After an A* win the entry is
-overwritten and the optimal path is replayed on the main screen.
-
-The weights are the frozen result of the search — the artifact to take
-to a competition. They are run state, not source, and are not committed;
-delete one to force a fresh search.
-
-## Persisting the tree
-
-The weights are the per-level shortest paths. The full search tree can
-also be serialized as a flat C array for reuse and analysis:
+`vanilla_tree` 是一棵压平的高维 C 数组：
 
 ```c
-struct tree_header {
-    uint32_t magic, version;
-    uint32_t nodes, states, words;   /* words = n*k of the metal V */
-    uint32_t level;
-};
-
-struct tree_node {
-    uint32_t parent;     /* UINT32_MAX for the root */
-    uint32_t action;
-    uint32_t depth;
-    uint32_t state_id;
-    int8_t   obs_state;
-    uint32_t levels, win_levels, n_actions;
-    uint32_t actions[8];
-    uint64_t frame_hash;
-    double   f;
-};
-
-/* header, nodes[nodes], uint64_t states[states][words] */
+typedef struct {
+    uint32_t n;
+    uint32_t words;
+    uint32_t *parent;    /* UINT32_MAX = root */
+    uint32_t *op;
+    uint32_t *depth;
+    uint32_t *state_id;
+    uint64_t *state;     /* n * words */
+} vanilla_tree;
 ```
 
-This keeps the visited structure, not just the winning path, in one flat
-C array: no Python object graph, no pointer chasing, and the metal frame
-states are directly addressable. The weights format is the minimal form;
-the tree array is the full form.
+`vanilla_tree_flatten` 把 DO arena 和 state pool 压平；
+`vanilla_tree_save` / `vanilla_tree_load` 读写二进制 sidecar；
+`vanilla_tree_write_c` 生成一个 `static const` 的 C 源文件。
 
-## Layout
+权重是这棵树，不是一条背下来的动作路径。整棵树、每个节点的 V、每个
+节点的 DO 操作，都在一个 C 数组里。
+
+## 构建
+
+只有库，没有可执行文件；host adapter 在外面，不在产品树。
+
+```sh
+cc -O2 -std=c11 -Wall -Wextra -c lit/lit_core.c lit/vanilla_operator.c
+```
+
+## API 速览
+
+```c
+lit_do_arena tree = {0};
+lit_state_pool states = {0};
+lit_frontier frontier;
+lit_frontier_init(&frontier);
+
+lit_do op = { .kind = LIT_DO_LOAD, .value = action };
+lit_donode *n = lit_do_alloc(&tree, NULL, &op, 0);
+
+uint32_t state_id;
+lit_state_pool_capture(&states, V, words, &state_id);
+n->state_id = state_id;
+
+lit_frontier_push(&frontier, node_index);
+
+vanilla_tree t;
+vanilla_tree_flatten(&t, &tree, &states);
+vanilla_tree_write_c(&t, "vanilla_tree.c", "vanilla_tree");
+```
+
+调用者提供 V、动作、oracle；算子只负责枚举、记忆、压平。
+
+## 目录
 
 ```
-lit/lit_core.c / .h      LITCORE operator
-lit/lit_vanilla.c / .h   Vanilla DO tree
-lit/vanilla_arc.c        ARC-AGI-3 A* driver + monitor
+lit/lit_core.c / lit/lit_core.h              LITCORE
+lit/vanilla_operator.c / .h                  香草算子：DO arena、
+                                             state pool、BFS frontier、
+                                             C 数组
 ```
 
-## Performance (LS20, this machine)
+## 状态
 
-| item | cost |
-| --- | --- |
-| one action observation (step + render + frame hex + pipe) | ~0.28 ms |
-| `T` restore visit (no frame) | ~0.52 ms |
-| `V` restore visit (frame) | ~0.80 ms |
-| fast level restore (`set_level`) | ~0.45 ms |
-| safe level restore (`level_reset`) | ~0.9 ms |
-| old per-visit `copy.deepcopy` | ~8.6 ms |
+- LITCORE 语义稳定：`LIT_FLAT=6` / `LIT_HALT=65` 不准改。
+- 香草算子的 DO arena、state pool、BFS frontier、C 数组已经稳定。
+- host adapter、search driver、新玩法开发中；产品树里不放游戏、不放
+  基准、不放 host。
+- **欢迎枚举找答案。** 带一个可复现的 V / 动作 / oracle 来开 issue 或
+  PR；越原始越好。
 
-The per-visit deepcopy is gone. The remaining cost is the game's own
-level rebuild and the rendered frame, which is the state key.
+The machine belongs on the physical machine. No Python, no UML, no
+third-party Linux port, no build harness, no samples, no agent wrapper,
+no prompt packaging. Just the operator and its DO tree.

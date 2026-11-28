@@ -10,13 +10,16 @@ DO tree, nothing above it.
   early halt, never more than 65 even if asked). It never interprets
   what a symbol means: broadcast the instruction, compute, reduce,
   rewire, repeat. Do not change the semantics.
-- `lit/lit_vanilla.c` / `lit/lit_vanilla.h` — Vanilla (原味搜索 /
-  vanilla vanilla): the DO operator, the discrete search tree over
-  LIT. A DO is one wire or one load; DFS enumerates the alphabet in
-  canonical order; backtrack restores the machine. The tree is always
-  kept and every visited structure is remembered; the next call reuses
-  the second-order memory. One entry, no options. No heuristic, no
-  model, no gradients.
+- `lit/vanilla_operator.c` / `lit/vanilla_operator.h` — the Vanilla operator
+  (香草算子): brute-force enumeration, the most original method. The
+  generic core owns the DO node arena, the state pool (one machine V
+  per node), the BFS layer frontier, and the flat high-dimensional C
+  array. It has no game, no oracle, and no seen key; the caller supplies
+  V, actions, and the oracle. No DFS engine; no heap ordering; no
+  metadata hash. The DO tree is the weight: one flattened C array of
+  parent/op/depth/state_id plus the raw V of every node. Host adapters
+  (games, benchmarks, code generation) live outside the product tree
+  and are not committed.
 
 The machine belongs on the physical machine. Everything between the
 cores and the metal — Linux, compilers, UML, brute-force translators,
