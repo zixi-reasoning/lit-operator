@@ -1,11 +1,4 @@
-.linuxLIT/
-build/
-*.so
-__pycache__/
-*.egg-info/
-litfs/
-live/*.iso
-img/
-
-# stray kernel .config (build artifact)
-/.config
+*.o
+*.wasm
+*.log
+.DS_Store
