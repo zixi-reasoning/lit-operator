@@ -9,13 +9,15 @@
  *
  *     Arcade(OFFLINE).make(game_id)  ->  env.step / K base, L restore
  *
- * The C side sends S / A <n> / K / L / V <n> <a...> / P / Q over a
- * pipe.  Every S/A/K/L/V answer carries the rendered frame:
+ * The C side sends S / A <n> / K / L / V|T <n> <a...> / P / Q over a
+ * pipe.  S/A/K/L/V answers carry the rendered frame:
  *
  *     OK <state> <levels> <win_levels> <n_actions> <a1,a2,...> \
  *        0 <w> <h> <frames> <frame_hex>
  *
- * frame_hex is one byte per pixel, two hex digits per pixel.  P returns
+ * frame_hex is one byte per pixel, two hex digits per pixel.  T is the
+ * search's restore-only visit: same fields with w = h = 0 and no hex,
+ * because the node's frame is already in the metal arena.  P returns
  * the cached picture on demand.  SDK logs go to stderr; stdout is
  * results-only.
  *
@@ -29,11 +31,12 @@
  * list is a min-heap of node indices; the closed set is the shared seen
  * memory.
  *
- * V visits a path: the bridge restores the level base (level index and
+ * V/T visit a path: the bridge restores the level base (level index and
  * score), rebuilds the level from its clean state, and replays the full
- * action path.  The tree stores only paths and observations; there are
- * no intermediate checkpoints.  A*'s forward step is this DO: restore
- * the level, replay to the node, then expand.
+ * action path.  T is the search's form and sends no frame; V sends one.
+ * The tree stores only paths and observations; there are no
+ * intermediate checkpoints.  A*'s forward step is this DO: restore the
+ * level, replay to the node, then expand.
  *
  * A is a fast step: the bridge runs the engine's internal action loop
  * (step/complete_action), then renders exactly the settled frame and
@@ -42,13 +45,16 @@
  * hash is gone.  The monitor is fed from the metal arena, so the
  * frontend's sandbox traffic is never drawn.
  *
- * K records the level base (index and score) and the root observation;
- * L restores that base and the level's clean state and emits the root
- * observation.  The restore is the SDK's level_reset — a clean-level
- * clone plus on_set_level — not a RESET action: the score and level are
- * set to the node's level and no game action can restart the episode.
- * Backtracking is L plus a replay of game actions; the old per-visit
- * copy.deepcopy is gone (level_reset ~0.8 ms, deepcopy ~8.6 ms).
+ * K records the level base (index and score) and the root observation.
+ * At K the bridge also tests whether set_level alone reproduces the
+ * root frame; when it does, restores use the fast path (~0.45 ms)
+ * instead of level_reset (~0.9 ms), and fall back to level_reset if the
+ * frame differs.  L restores that base and the level's clean state and
+ * emits the root observation.  The restore is a level-state rebuild,
+ * not a RESET action: the score and level are set to the node's level
+ * and no game action can restart the episode.  Backtracking is L/T
+ * plus a replay of game actions; the old per-visit copy.deepcopy is
+ * gone (deepcopy was ~8.6 ms).
  *
  * The monitor draws the 64x64 frame as half-block cells (upper half =
  * top pixel, lower half = bottom pixel) in truecolor on the alternate
@@ -100,15 +106,16 @@
  *
  * Level-base semantics: at each level root the search sends K, which
  * records the level index, the score, and the root observation.  To
- * visit any node, it sends L or V: the bridge restores that base,
- * rebuilds the level from _clean_levels[index] via level_reset (which
- * also reruns on_set_level, rebuilding the game's hidden state), and
- * replays the node's game actions.  This is a level-state restore, not
- * a RESET action; the score and level are exactly the node's level and
- * no game action can restart the episode.  A probe that wins a level
- * advances the game; the next restore sets the base index and score
- * back before level_reset.  After a level win the environment is
- * already at the next level; the next search takes a fresh K there.
+ * visit any node, it sends L, V, or T: the bridge restores that base,
+ * rebuilds the level from _clean_levels[index] (set_level when the K
+ * frame check passes, level_reset otherwise; both rerun on_set_level
+ * and rebuild the game's hidden state), and replays the node's game
+ * actions.  This is a level-state restore, not a RESET action; the
+ * score and level are exactly the node's level and no game action can
+ * restart the episode.  A probe that wins a level advances the game;
+ * the next restore sets the base index and score back first.  After a
+ * level win the environment is already at the next level; the next
+ * search takes a fresh K there.
  *
  * Solutions (weights): after a level win the shortest action sequence
  * is saved to vanilla_weights_<game_id>.txt, one line per level:
@@ -167,6 +174,7 @@
 "envs = [a.make(g) for g in ids]\n" \
 "bases = [None] * len(envs)\n" \
 "frames = [None] * len(envs)\n" \
+"fast = [False] * len(envs)\n" \
 "cur = 0\n" \
 "MAX_FRAMES = 100000\n" \
 "def render_frame(g):\n" \
@@ -185,6 +193,12 @@
 "    print('OK', st.name, g._score, g._win_score, len(acts), " \
 "','.join(str(x) for x in acts), 0, fw, fh, 0, " \
 "fr.tobytes().hex(), flush=True)\n" \
+"def emit_meta(g):\n" \
+"    st = g._state\n" \
+"    acts = [int(x) for x in (g._available_actions or []) " \
+"if int(x) != 0]\n" \
+"    print('OK', st.name, g._score, g._win_score, len(acts), " \
+"','.join(str(x) for x in acts), 0, 0, 0, 0, flush=True)\n" \
 "def fast_step(g, action):\n" \
 "    if g._state != GameState.GAME_OVER and " \
 "g._state != GameState.WIN:\n" \
@@ -206,7 +220,12 @@
 "        raise RuntimeError('no base')\n" \
 "    g._score = b[1]\n" \
 "    g._current_level_index = b[0]\n" \
-"    g.level_reset()\n" \
+"    if fast[cur]:\n" \
+"        g.set_level(b[0])\n" \
+"        g._state = GameState.NOT_FINISHED\n" \
+"        g._next_level = False\n" \
+"    else:\n" \
+"        g.level_reset()\n" \
 "def visit(g, path):\n" \
 "    g = envs[cur]._game\n" \
 "    base_restore(g)\n" \
@@ -232,6 +251,15 @@
 "    elif cmd == 'K':\n" \
 "        try:\n" \
 "            bases[cur] = (g._current_level_index, g._score)\n" \
+"            fast[cur] = True\n" \
+"            f0 = render_frame(g)\n" \
+"            base_restore(g)\n" \
+"            f1 = render_frame(g)\n" \
+"            fast[cur] = bool(np.array_equal(f0, f1))\n" \
+"            if not fast[cur]:\n" \
+"                g._score = bases[cur][1]\n" \
+"                g._current_level_index = bases[cur][0]\n" \
+"                g.level_reset()\n" \
 "            emit_compact(g, cur)\n" \
 "        except Exception:\n" \
 "            print('ERR', flush=True)\n" \
@@ -250,6 +278,17 @@
 "            if len(parts) != n + 1:\n" \
 "                raise ValueError('bad path')\n" \
 "            emit_compact(visit(g, parts[1:]), cur)\n" \
+"        except Exception:\n" \
+"            print('ERR', flush=True)\n" \
+"    elif cmd.startswith('T '):\n" \
+"        try:\n" \
+"            parts = [int(x) for x in cmd.split()[1:]]\n" \
+"            if not parts:\n" \
+"                raise ValueError('bad path')\n" \
+"            n = parts[0]\n" \
+"            if len(parts) != n + 1:\n" \
+"                raise ValueError('bad path')\n" \
+"            emit_meta(visit(g, parts[1:]))\n" \
 "        except Exception:\n" \
 "            print('ERR', flush=True)\n" \
 "    elif cmd == 'P':\n" \
@@ -1064,10 +1103,13 @@ static void monitor_show_state(arc_ctx *c, const state_arena *states,
     monitor_draw(c);
 }
 
+/* Track a node in the frontend without rendering: the search already
+ * has the node's observation and its frame in the metal arena.  The
+ * frontend still restores and replays, but sends no pixels. */
 static int arc_visit(arc_ctx *c, const uint32_t *path, uint32_t len)
 {
     char cmd[65536];
-    size_t n = (size_t)snprintf(cmd, sizeof(cmd), "V %u", len);
+    size_t n = (size_t)snprintf(cmd, sizeof(cmd), "T %u", len);
 
     for (uint32_t i = 0; i < len; i++) {
         if (n + 16 >= sizeof(cmd)) {
