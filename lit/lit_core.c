@@ -1,5 +1,10 @@
 /*
- * lit_core.c — the LIT algebraic core, language-agnostic C.
+ * lit_core.c — LITCORE: the LIT algebraic core, language-agnostic C.
+ *
+ * The core is brainless and hard-halting.  It broadcasts the graph,
+ * computes, reduces by strict-less Hamming, rewires, and repeats; it
+ * never interprets what a symbol or a program means.  There is no
+ * semantics inside the core.
  *
  * One tick is three steps, in this order:
  *
@@ -311,7 +316,10 @@ void lit_machine_run(lit_machine *m, uint64_t max_cycles,
     int converged = 0;
 
     if (max_cycles == 0) {
-        max_cycles = 1u << 20;   /* a hard safety cap, not convergence */
+        max_cycles = 1;          /* one tick is F^64: one step, early halt */
+    }
+    if (max_cycles > LIT_HALT) {
+        max_cycles = LIT_HALT;   /* the hard halt never exceeds 65 */
     }
     for (;;) {
         lit_machine_step(m);

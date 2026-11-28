@@ -1,11 +1,9 @@
 /*
- * lit_core.h — the LIT algebraic core, language-agnostic C.
+ * lit_core.h — LITCORE: the LIT algebraic core, language-agnostic C.
  *
- * This header has no CPython dependency: any frontend (a
- * Rust/Haskell/Lua bytecode translator, a bare C driver, `litc`) can
- * feed 64-bit symbols and the 16-bit LIT bytecode stream.  The core
- * owns V, the wiring (src/gain/weight), the six-item lit-flat graph
- * sequence, the strict-less Hamming reduction, and the clusters.
+ * LITCORE is brainless: broadcast the graph, multiply, reduce,
+ * rewire, repeat.  It never interprets what a symbol means; there is
+ * no semantics inside the core.
  *
  * Six is the optimal operation; DO NOT TOUCH IT.
  */
@@ -30,6 +28,11 @@ extern "C" {
 
 /* lit flat: 2^LIT_FLAT = 64, the 64/65 halt edge. */
 #define LIT_FLAT 6
+
+/* The hard halt bound: 65 ticks at L=64.  A run is one tick by
+ * default (one tick applies F^64, so the step is already the whole
+ * job) and never exceeds LIT_HALT ticks even if asked. */
+#define LIT_HALT 65
 
 typedef struct lit_machine {
     uint32_t n;          /* slots per cluster */
@@ -69,7 +72,9 @@ void lit_machine_free(lit_machine *m);
 /* One complete tick: transfer then strict-less Hamming reduce. */
 void lit_machine_step(lit_machine *m);
 
-/* Tick until every cluster's d is 0 or max_cycles; max 0 means 1<<20. */
+/* Run one tick (F^64) with early halt; max_cycles 0 means one tick,
+ * any larger request is clamped to LIT_HALT.  Writes the ticks taken
+ * and whether every cluster's d reached 0. */
 void lit_machine_run(lit_machine *m, uint64_t max_cycles,
                      uint64_t *cycles, int *converged);
 
