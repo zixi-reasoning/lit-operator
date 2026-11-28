@@ -1,24 +1,4 @@
-.linuxLIT/
-build/
-*.so
-__pycache__/
-*.egg-info/
-litfs/
-live/*.iso
-img/
-
-# Buildroot checkout, its output, and the offline prefixes
-/buildroot/
-/.buildroot-out/
-lit_ext/offline/
-.buildroot-build.log
-
-# Generated rootfs trees and flash images
-lit_ext/arch/
-lit_ext/usb/
-lit_ext/kernel/
-lit_ext/*.img
-
-# stray kernel .config (build artifact)
-/.config
-.vscode/
+*.o
+*.wasm
+*.log
+.DS_Store
