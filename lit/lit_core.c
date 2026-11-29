@@ -10,14 +10,17 @@
  *
  *   1. transition: next[i] = V[src[i]] * gain[i]
  *   2. swap:       prev = V (the snapshot), V = next
- *   3. reduction:  d += weight[i] * popcount(prev[i] & ~V[i])
+ *   3. reduction:  M[i] = prev[i] & ~V[i]
+ *                  d += weight[i] * popcount(M[i])
  *
  * The machine holds two arrays, V and prev, and swaps their roles; there
  * is no third snapshot array.  The reduction is the strict-less Hamming:
  * it counts only the bits that turned OFF, prev=1 -> V=0.  The
  * integer-lattice iteration only ever goes strictly down (there is no
  * <=, hence no self-connection loop); a self-edge or an increase
- * contributes d=0, which is the natural halt.
+ * contributes d=0, which is the natural halt.  The mask M is retained in
+ * diff, per slot: d says how much changed, diff says where.  The core
+ * never interprets the mask; it is an observation for the caller.
  *
  * The graph (src/gain/weight) lives in the same machine as V.  Writing
  * src/gain is the reconnect; it takes effect on the next tick and does
@@ -80,6 +83,7 @@ static void machine_free_arrays(lit_machine *m)
     free(m->gain);
     free(m->weight);
     free(m->dist);
+    free(m->diff);
     free(m->flat_src);
     free(m->flat_gain);
     free(m->flat_as);
@@ -94,6 +98,7 @@ static void machine_free_arrays(lit_machine *m)
     m->gain = NULL;
     m->weight = NULL;
     m->dist = NULL;
+    m->diff = NULL;
     m->flat_src = NULL;
     m->flat_gain = NULL;
     m->flat_as = NULL;
@@ -133,6 +138,7 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
     m->gain = malloc(count * sizeof(uint64_t));
     m->weight = malloc(count * sizeof(uint64_t));
     m->dist = malloc((size_t)m->k * sizeof(uint64_t));
+    m->diff = malloc(count * sizeof(uint64_t));
     m->flat_src = malloc(count * LIT_FLAT * sizeof(uint32_t));
     m->flat_gain = malloc(count * LIT_FLAT * sizeof(uint64_t));
     m->flat_as = malloc(n * sizeof(uint32_t));
@@ -140,8 +146,9 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
     m->flat_ag = malloc(n * sizeof(uint64_t));
     m->flat_bg = malloc(n * sizeof(uint64_t));
     if ((own_state && !m->a) || !m->b || !m->src || !m->gain ||
-        !m->weight || !m->dist || !m->flat_src || !m->flat_gain ||
-        !m->flat_as || !m->flat_bs || !m->flat_ag || !m->flat_bg) {
+        !m->weight || !m->dist || !m->diff || !m->flat_src ||
+        !m->flat_gain || !m->flat_as || !m->flat_bs || !m->flat_ag ||
+        !m->flat_bg) {
         machine_free_arrays(m);
         return -1;
     }
@@ -149,6 +156,7 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
     m->prev = m->b;
     m->flat_dirty = 1;
     memset(m->b, 0, count * sizeof(uint64_t));
+    memset(m->diff, 0, count * sizeof(uint64_t));
     return 0;
 }
 
@@ -273,7 +281,8 @@ static void machine_transfer(lit_machine *m)
 /*
  * HAMMING_REDUCE: strict-less weighted Hamming, exact: the bits of the
  * snapshot that turned off in the committed state (prev & ~V), never the
- * bits that turned on.  Without a pending transfer every distance is 0.
+ * bits that turned on.  The per-slot mask is kept in diff; the weighted
+ * sum is dist.  Without a pending transfer every distance and mask is 0.
  */
 static void machine_reduce(lit_machine *m)
 {
@@ -282,6 +291,7 @@ static void machine_reduce(lit_machine *m)
 
     if (!m->pending) {
         memset(m->dist, 0, (size_t)k * sizeof(uint64_t));
+        memset(m->diff, 0, (size_t)k * n * sizeof(uint64_t));
         return;
     }
 #ifdef _OPENMP
@@ -292,11 +302,14 @@ static void machine_reduce(lit_machine *m)
         const uint64_t *V = m->V + base;
         const uint64_t *prev = m->prev + base;
         const uint64_t *weight = m->weight + base;
+        uint64_t *diff = m->diff + base;
         uint64_t d = 0;
 
         for (uint32_t i = 0; i < n; i++) {
-            d += weight[i] *
-                 lit_popcount_u64((prev[i] & ~V[i]) & m->mask);
+            uint64_t mask = (prev[i] & ~V[i]) & m->mask;
+
+            diff[i] = mask;
+            d += weight[i] * lit_popcount_u64(mask);
         }
         m->dist[cc] = d;
     }

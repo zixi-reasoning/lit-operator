@@ -45,6 +45,7 @@ typedef struct lit_machine {
     uint64_t *gain;      /* k*n */
     uint64_t *weight;    /* k*n */
     uint64_t *dist;      /* k, last per-cluster distance */
+    uint64_t *diff;      /* k*n, last strict-less difference mask */
     uint32_t *flat_src;  /* k*LIT_FLAT*n */
     uint64_t *flat_gain; /* k*LIT_FLAT*n */
     uint32_t *flat_as;   /* n-word recurrence scratch */
