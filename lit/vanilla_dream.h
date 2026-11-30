@@ -1,16 +1,15 @@
 /*
  * vanilla_dream.h — the pure-dreaming DreamCoder.
  *
- * No task, no oracle, no scoring function: every counterfactual is
- * equal.  The dreamer grows lambda terms one DO at a time, pops the
- * cheapest from its frontier, and emits it.  Anything it dreams, it
- * spits out.  The only halt is the caller's condition.
+ * No task, no oracle, no scoring function, no penalty on the term:
+ * every counterfactual is equal.  The dreamer grows lambda terms one
+ * DO at a time, pops the frontier in insertion order, and emits it.
+ * Anything it dreams, it spits out.  The only halt is the caller's
+ * condition.
  *
- * The frontier is Occam's razor, in the operator's own form: each DO
- * step and the term depth feed the explosion penalty h = e^g - 1, and
- * the rank is the negative-log key log1p(g + h) = log(e^g + g).  No
- * task score is involved; the penalty only decides which dream comes
- * next.
+ * The machine's only penalty is exponential, h = e^g - 1, and it is on
+ * the total number of states the caller executes — the operator's
+ * astar_key and the ReAct state key.  Dreaming prices nothing.
  */
 #ifndef VANILLA_DREAM_H
 #define VANILLA_DREAM_H
@@ -29,7 +28,6 @@ typedef struct {
     uint32_t depth;   /* tree depth */
     uint32_t steps;   /* DO operations taken from the seed */
     uint64_t dream;   /* 0-based dream number */
-    double key;       /* log(e^g + g): the negative-log Occam key */
 } vanilla_dream_view;
 
 /* Observe one dream.  Return nonzero to stop the dreamer. */
@@ -41,6 +39,11 @@ typedef struct {
     uint64_t max_dreams;    /* 0 = no cap */
     uint32_t max_size;      /* 0 = unbounded; tree nodes */
     uint32_t max_depth;     /* 0 = unbounded */
+    /* The DreamCoder loop is autonomous: 0 = mine and learn after every
+       dream (the default); N = every N dreams. */
+    uint32_t mine_every;
+    uint32_t mine_min_size;  /* 0 = 1 */
+    uint32_t mine_min_count; /* 0 = 1: every subterm, no gate */
 } vanilla_dream_opts;
 
 typedef struct vanilla_dream vanilla_dream;
@@ -56,10 +59,28 @@ enum {
 vanilla_dream *vanilla_dream_new(vanilla_terms *t,
                                  const vanilla_dream_opts *opts);
 
-/* Seed a primitive term (a library function, a Church combinator) at
- * zero Occam cost: it is part of the language, not a grown dream.
- * Returns 0, or -1 on a bad term/OOM. */
+/* Seed a primitive term (a library function, a Church combinator): it
+ * is part of the language, not a grown dream.  Returns 0, or -1 on a
+ * bad term/OOM. */
 int vanilla_dream_seed(vanilla_dream *d, uint32_t root);
+
+/* DreamCoder's library: learn a program so that later DOs can compose
+ * it with the dream being grown.  `root` is a closed abstraction of
+ * `arity` arguments (a mined abstraction wrapped in lambdas); the
+ * library function is applied to the current dream as its first
+ * argument and to fresh leaves for the rest, and the current dream is
+ * also applied to the library term, so old programs and the current one
+ * join freely into higher-level programs.  The library is unbounded:
+ * an identical root is not learned twice, everything else is appended.
+ * Dreaming still prices nothing: the library only widens the shapes
+ * that can be grown.  Returns 0, or -1 on a bad root. */
+int vanilla_dream_learn(vanilla_dream *d, uint32_t root, uint32_t arity);
+
+/* The mining half of the loop: mine the dreams emitted so far and learn
+ * every abstraction into the library (unbounded).  min_size is the
+ * smallest subterm mined (0 = 1, every subterm).  Returns the number of abstractions
+ * learned, or -1. */
+int vanilla_dream_mine(vanilla_dream *d, uint32_t min_size);
 
 /* Pop one dream and emit it through the halt callback.  A halt returns
  * OK for the dream it just saw, and HALT on the next call.  `out` may

@@ -6,20 +6,37 @@
  * frame is copied in, the dreamer is stepped, the latest dream is
  * applied to the frame as Church numerals, the normal form is read
  * out, and one legal action is chosen.  There is no score: the token
- * index is a hash of the readout, and the dream order is the
- * dreamer's Occam order.
+ * index is a hash of the readout, dreaming has no order and no
+ * penalty, and every executed state pays the exponential step penalty
+ * log(e^S + S) — the cost is on states, never on the term.
  */
 #include "vanilla_react.h"
 
 #include "vanilla_dream.h"
 #include "vanilla_lambda.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* Frame words are Church numeral inputs; cap the numeral so a huge
  * cell cannot build a huge term. */
 #define VANILLA_REACT_NUMERAL_MAX 4096u
+
+/* The exponential penalty belongs to the total number of states the
+ * console has executed, never to the lambda term: h = e^g - 1, ranked
+ * in the negative-log domain as log1p(g + h) = log(e^g + g).  Without
+ * this a ReAct loop just wastes steps. */
+static double state_key(uint64_t states)
+{
+    double g = (double)states;
+
+    if (g > 700.0) {
+        return g;               /* log(e^g + g) ~ g */
+    }
+    return log(exp(g) + g);
+}
 
 struct vanilla_react {
     vanilla_react_host h;
@@ -29,6 +46,7 @@ struct vanilla_react {
     vanilla_react_frame f;
     uint64_t cell[VANILLA_REACT_CELLS];
     uint64_t tick;
+    uint64_t states;   /* total states executed: the step penalty's g */
     uint32_t church[VANILLA_REACT_NUMERAL_MAX + 1];
     uint32_t root;
     uint32_t steps, size, depth;
@@ -47,6 +65,7 @@ static void react_view_fill(const vanilla_react *r, vanilla_react_view *v)
     v->tick = r->tick;
     v->dreams = r->last_dreams;
     v->steps = r->steps;
+    v->states = r->states;
     v->size = r->size;
     v->depth = r->depth;
     v->key = r->key;
@@ -206,6 +225,7 @@ int vanilla_react_observe(vanilla_react *r, const vanilla_react_frame *f)
     r->f.n = n;
     r->f.tick = f->tick;
     r->tick = f->tick;
+    r->states++;   /* one more state executed */
     r->have_frame = 1;
     return 0;
 }
@@ -228,7 +248,9 @@ int vanilla_react_dream(vanilla_react *r, uint32_t n)
         r->steps = v.steps;
         r->size = v.size;
         r->depth = v.depth;
-        r->key = v.key;
+        /* the only penalty: the exponential step cost on the total
+           number of states executed.  The dream itself is free. */
+        r->key = state_key(r->states);
         r->shape = vanilla_shape(&r->t, v.root);
         r->have_dream = 1;
         got++;
@@ -251,8 +273,11 @@ int vanilla_react_act(vanilla_react *r, vanilla_react_view *out)
     if (r->ntoken && r->h.legal(r->h.ctx, &r->f, &acts, &na) == 0 &&
         na > 0 && acts) {
         int done = 0;
+        uint32_t idx = r->o.act_mod == 1
+            ? (uint32_t)(r->token[0] % na)
+            : token_index(r->token, r->ntoken, na);
 
-        r->act = acts[token_index(r->token, r->ntoken, na)];
+        r->act = acts[idx];
         r->has_act = 1;
         if (r->h.act(r->h.ctx, &r->act, &done) != 0 || done) {
             r->done = 1;
@@ -282,6 +307,62 @@ int vanilla_react_tick(vanilla_react *r, vanilla_react_view *out)
     n = r->o.dreams_per_tick ? r->o.dreams_per_tick : 1;
     (void)vanilla_react_dream(r, n);
     return vanilla_react_act(r, out);
+}
+
+int vanilla_react_write_dream(const vanilla_react *r, FILE *f)
+{
+    if (!r || !f || !r->have_dream || r->root >= r->t.n) {
+        return -1;
+    }
+    return vanilla_term_write(&r->t, r->root, f);
+}
+
+void vanilla_react_dream_info(const vanilla_react *r, uint32_t *size,
+                              uint32_t *depth, double *key)
+{
+    if (!r) {
+        return;
+    }
+    if (size) {
+        *size = r->size;
+    }
+    if (depth) {
+        *depth = r->depth;
+    }
+    if (key) {
+        *key = r->key;
+    }
+}
+
+int vanilla_react_eval(vanilla_react *r, uint64_t token, uint64_t *out)
+{
+    uint32_t arg, term, nf, num;
+    uint64_t tok[VANILLA_REACT_TOKENS];
+    int n;
+
+    if (!r || !out || !r->have_dream) {
+        return -1;
+    }
+    arg = react_church(r, token);
+    if (arg == UINT32_MAX) {
+        return -1;
+    }
+    term = vanilla_app(&r->t, r->root, arg);
+    if (term == UINT32_MAX) {
+        return -1;
+    }
+    if (vanilla_normal_form(&r->t, term,
+                            r->o.fuel ? r->o.fuel : VANILLA_FUEL_DEFAULT,
+                            &nf) != VANILLA_OK) {
+        return -1;
+    }
+    if (vanilla_church_value(&r->t, nf, &num) == VANILLA_OK) {
+        *out = num;
+        return 0;
+    }
+    n = vanilla_readout(&r->t, nf, tok, VANILLA_REACT_TOKENS);
+    *out = n ? tok[0] : 0;
+    return 0;
 }
 
 void vanilla_react_free(vanilla_react *r)

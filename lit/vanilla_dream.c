@@ -1,32 +1,35 @@
 /*
  * vanilla_dream.c — the pure-dreaming DreamCoder.
  *
- * A frontier of terms, ranked only by Occam.  One DO grows a term:
+ * A frontier of terms, with no penalty at all.  One DO grows a term:
  * wrap it in a lambda, apply it to a fresh leaf on either side, bind it
  * in a let, tie it with fix, or split its leftmost leaf into an
- * application.  Every child costs one more step; the key folds the
- * step count and the tree depth into the operator's explosion
- * h = e^g - 1 and ranks it as log1p(g + h) = log(e^g + g).  There is
- * no goal and no score.  The caller's halt is the only stop.
+ * application.  The frontier is insertion order: dreaming prices
+ * nothing.  The only penalty is exponential, h = e^g - 1, and it is on
+ * the total number of states the caller executes — the operator's and
+ * the ReAct frontend's key, never the dreamer's.  There is no goal and
+ * no score.  The caller's halt is the only stop.
  */
 #include "vanilla_dream.h"
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 /* Tree metrics recurse; this is also the recursion bound and the
  * largest size/depth the view can report. */
 #define DREAM_METRIC_CAP 4096u
-
 typedef struct {
     uint32_t root;
     uint32_t size;
     uint32_t depth;
     uint32_t steps;
-    double key;
     uint64_t seq;
 } dream_node;
+
+typedef struct {
+    uint32_t root;    /* a closed abstraction of `arity` arguments */
+    uint32_t arity;
+} dream_lib;
 
 struct vanilla_dream {
     vanilla_terms *t;
@@ -38,20 +41,17 @@ struct vanilla_dream {
     uint64_t seq;
     uint64_t dreams;
     int halted;
+    /* the DreamCoder library and the dream corpus: both grow without a
+       cap, the counterfactuals are the point */
+    dream_lib *lib;
+    uint32_t nlib, libcap;
+    /* O(1) dedupe of learned roots: open addressing over root ids */
+    uint32_t *root_tab;
+    uint32_t root_cap, root_n;
+    uint32_t *corpus;
+    uint32_t ncorpus, ccap;
+    vanilla_miner *miner;
 };
-
-/* g = DO steps + (depth - 1).  The penalty is the operator's:
- * h = e^g - 1, and the rank is log1p(g + h) = log(e^g + g), in the
- * negative-log domain so it never overflows. */
-static double dream_key(uint32_t steps, uint32_t depth)
-{
-    double g = (double)steps + (depth ? (double)(depth - 1) : 0.0);
-
-    if (g > 700.0) {
-        return g;               /* log(e^g + g) ~ g */
-    }
-    return log(exp(g) + g);
-}
 
 static uint32_t term_nodes(const vanilla_terms *t, uint32_t r,
                            uint32_t cap)
@@ -99,18 +99,11 @@ static uint32_t term_depth(const vanilla_terms *t, uint32_t r,
     return 1 + (a > b ? a : b);
 }
 
+/* No penalty: the frontier is insertion order, exactly the order in
+ * which the dreams were grown. */
 static int node_less(const vanilla_dream *d, uint32_t ia, uint32_t ib)
 {
-    const dream_node *a = &d->nodes[ia];
-    const dream_node *b = &d->nodes[ib];
-
-    if (a->key != b->key) {
-        return a->key < b->key;
-    }
-    if (a->steps != b->steps) {
-        return a->steps < b->steps;
-    }
-    return a->seq < b->seq;
+    return d->nodes[ia].seq < d->nodes[ib].seq;
 }
 
 static int heap_push(vanilla_dream *d, uint32_t idx)
@@ -195,8 +188,7 @@ static int dream_push(vanilla_dream *d, uint32_t root, uint32_t steps,
         d->nodes = v;
         d->cap = cap;
     }
-    d->nodes[d->n] = (dream_node){ root, size, depth, steps,
-                                   dream_key(steps, depth), d->seq++ };
+    d->nodes[d->n] = (dream_node){ root, size, depth, steps, d->seq++ };
     return heap_push(d, d->n++);
 }
 
@@ -270,6 +262,32 @@ static void dream_expand(vanilla_dream *d, const dream_node *p)
 
     done = 0;
     dream_child(d, p, split_leftmost(t, p->root, &done));
+
+    /* DreamCoder's library application: a program learned earlier
+       composes with the dream being grown.  The library function takes
+       the current dream as its first argument and fresh leaves for the
+       rest, so old programs and the current one join into a higher-level
+       program.  A closed library term can also be passed as an
+       argument. */
+    if (d->nlib) {
+        /* no window: the library is unbounded, so a dream forks against
+           every entry it has */
+        for (uint32_t i = 0; i < d->nlib; i++) {
+            uint32_t term = d->lib[i].root;
+            uint32_t arity = d->lib[i].arity;
+
+            term = vanilla_app(t, term, p->root);
+            for (uint32_t k = 1; k < arity && term != UINT32_MAX; k++) {
+                uint64_t fresh = vanilla_term_fresh(t);
+
+                term = vanilla_app(t, term, vanilla_var(t, fresh));
+            }
+            dream_child(d, p, term);
+            if (arity == 0) {
+                dream_child(d, p, vanilla_app(t, p->root, d->lib[i].root));
+            }
+        }
+    }
 }
 
 vanilla_dream *vanilla_dream_new(vanilla_terms *t,
@@ -310,6 +328,125 @@ int vanilla_dream_seed(vanilla_dream *d, uint32_t root)
     return dream_push(d, root, 0, 1, 1);
 }
 
+static int root_seen(const vanilla_dream *d, uint32_t root)
+{
+    uint32_t s;
+
+    if (!d->root_cap) {
+        return 0;
+    }
+    s = (uint32_t)(root * 2654435761u) & (d->root_cap - 1);
+    while (d->root_tab[s]) {
+        if (d->root_tab[s] == root + 1) {
+            return 1;
+        }
+        s = (s + 1) & (d->root_cap - 1);
+    }
+    return 0;
+}
+
+static int root_put(vanilla_dream *d, uint32_t root)
+{
+    if ((uint64_t)(d->root_n + 1) * 10 >= (uint64_t)d->root_cap * 7) {
+        uint32_t cap = d->root_cap ? d->root_cap * 2 : 4096;
+        uint32_t *tab = calloc(cap, sizeof(*tab));
+
+        if (!tab) {
+            return -1;
+        }
+        for (uint32_t i = 0; i < d->nlib; i++) {
+            uint32_t s = (uint32_t)(d->lib[i].root * 2654435761u) &
+                         (cap - 1);
+
+            while (tab[s]) {
+                s = (s + 1) & (cap - 1);
+            }
+            tab[s] = d->lib[i].root + 1;
+        }
+        free(d->root_tab);
+        d->root_tab = tab;
+        d->root_cap = cap;
+    }
+    {
+        uint32_t s = (uint32_t)(root * 2654435761u) & (d->root_cap - 1);
+
+        while (d->root_tab[s]) {
+            s = (s + 1) & (d->root_cap - 1);
+        }
+        d->root_tab[s] = root + 1;
+        d->root_n++;
+    }
+    return 0;
+}
+
+int vanilla_dream_learn(vanilla_dream *d, uint32_t root, uint32_t arity)
+{
+    if (!d || root == UINT32_MAX || root >= d->t->n) {
+        return -1;
+    }
+    if (root_seen(d, root)) {
+        return 0;   /* the same program, hash-consed */
+    }
+    if (d->nlib == d->libcap) {
+        uint32_t cap = d->libcap ? d->libcap * 2 : 64;
+        dream_lib *q = realloc(d->lib, (size_t)cap * sizeof(*q));
+
+        if (!q) {
+            return -1;
+        }
+        d->lib = q;
+        d->libcap = cap;
+    }
+    d->lib[d->nlib].root = root;
+    d->lib[d->nlib].arity = arity;
+    d->nlib++;
+    (void)root_put(d, root);
+    return 0;
+}
+
+static int corpus_push(vanilla_dream *d, uint32_t root)
+{
+    if (d->ncorpus == d->ccap) {
+        uint32_t cap = d->ccap ? d->ccap * 2 : 256;
+        uint32_t *q = realloc(d->corpus, (size_t)cap * sizeof(*q));
+
+        if (!q) {
+            return -1;
+        }
+        d->corpus = q;
+        d->ccap = cap;
+    }
+    d->corpus[d->ncorpus++] = root;
+    return 0;
+}
+
+int vanilla_dream_mine(vanilla_dream *d, uint32_t min_size)
+{
+    vanilla_library l;
+    uint32_t added, learned = 0;
+
+    if (!d || d->ncorpus == 0) {
+        return 0;
+    }
+    vanilla_library_init(&l);
+    added = vanilla_mine_n(d->t, d->corpus, d->ncorpus, &l,
+                           min_size ? min_size : 1,
+                           d->o.mine_min_count ? d->o.mine_min_count : 1);
+    for (uint32_t i = 0; i < added; i++) {
+        uint32_t root = l.v[i].body;
+
+        for (uint32_t k = l.v[i].arity; k-- > 0;) {
+            root = vanilla_abs(d->t, l.v[i].params[k], root);
+        }
+        if (root != UINT32_MAX &&
+            vanilla_dream_learn(d, root, l.v[i].arity) == 0) {
+            learned++;
+        }
+    }
+    vanilla_library_free(&l);
+    return (int)learned;
+}
+
 int vanilla_dream_next(vanilla_dream *d, vanilla_dream_view *out)
 {
     uint32_t idx;
@@ -336,7 +473,35 @@ int vanilla_dream_next(vanilla_dream *d, vanilla_dream_view *out)
     v.depth = nd.depth;
     v.steps = nd.steps;
     v.dream = d->dreams++;
-    v.key = nd.key;
+    (void)corpus_push(d, nd.root);
+    /* the DreamCoder loop is autonomous: every dream is mined and every
+       abstraction learned, no cap and no interval unless the caller
+       asks for one */
+    if (d->o.mine_every == 0 ||
+        (d->o.mine_every && d->dreams % d->o.mine_every == 0)) {
+        if (!d->miner) {
+            d->miner = vanilla_miner_new(d->t, d->o.mine_min_size,
+                                         d->o.mine_min_count);
+        }
+        if (d->miner && vanilla_miner_add(d->miner, nd.root) == 0) {
+            vanilla_library l;
+
+            vanilla_library_init(&l);
+            if (vanilla_miner_harvest(d->miner, &l) > 0) {
+                for (uint32_t i = 0; i < l.n; i++) {
+                    uint32_t root = l.v[i].body;
+
+                    for (uint32_t k = l.v[i].arity; k-- > 0;) {
+                        root = vanilla_abs(d->t, l.v[i].params[k], root);
+                    }
+                    if (root != UINT32_MAX) {
+                        (void)vanilla_dream_learn(d, root, l.v[i].arity);
+                    }
+                }
+            }
+            vanilla_library_free(&l);
+        }
+    }
     if (out) {
         *out = v;
     }
@@ -376,5 +541,9 @@ void vanilla_dream_free(vanilla_dream *d)
     }
     free(d->nodes);
     free(d->heap);
+    free(d->lib);
+    free(d->corpus);
+    free(d->root_tab);
+    vanilla_miner_free(d->miner);
     free(d);
 }

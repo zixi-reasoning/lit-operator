@@ -1050,6 +1050,9 @@ static int search_choose(lit_search *s, const lit_search_opts *opts,
         }
         parent = s->nodes.v[idx];
         pops++;
+        if (s->host.seek) {
+            (void)s->host.seek(s->host.ctx, &parent.key);
+        }
         plen = parent.depth;
         if (plen > s->pathcap) {
             lit_action *p;
@@ -1243,26 +1246,35 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
         if (parent.dead) {
             continue;
         }
+        /* O(1) restore: the host may move the world by the node key
+           instead of replaying the whole action path.  When it does,
+           the path is not built at all: the host promised not to read
+           it for a restored node. */
         plen = parent.depth;
-        if (plen > s->pathcap) {
-            lit_action *p;
+        if (s->host.seek &&
+            s->host.seek(s->host.ctx, &parent.key) == 0) {
+            plen = 0;
+        } else {
+            if (plen > s->pathcap) {
+                lit_action *p;
 
-            if (plen > SIZE_MAX / sizeof(*p)) {
+                if (plen > SIZE_MAX / sizeof(*p)) {
+                    rc = LIT_SEARCH_ERROR;
+                    break;
+                }
+                p = realloc(s->pathbuf, plen * sizeof(*p));
+                if (!p) {
+                    rc = LIT_SEARCH_ERROR;
+                    break;
+                }
+                s->pathbuf = p;
+                s->pathcap = plen;
+            }
+            if (build_path(&s->nodes, e.node, s->pathbuf, s->pathcap,
+                           &plen) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 break;
             }
-            p = realloc(s->pathbuf, plen * sizeof(*p));
-            if (!p) {
-                rc = LIT_SEARCH_ERROR;
-                break;
-            }
-            s->pathbuf = p;
-            s->pathcap = plen;
-        }
-        if (build_path(&s->nodes, e.node, s->pathbuf, s->pathcap,
-                       &plen) != 0) {
-            rc = LIT_SEARCH_ERROR;
-            break;
         }
         if (s->host.actions(s->host.ctx, s->pathbuf, plen, &acts,
                             &nact) != 0) {

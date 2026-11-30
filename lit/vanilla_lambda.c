@@ -1232,6 +1232,13 @@ int vanilla_run_bool(vanilla_terms *t, uint32_t root, uint64_t fuel,
 /* The DreamCoder abstraction step: the library and the mining walk. */
 /* ---------------------------------------------------------------- */
 
+uint32_t vanilla_mine(vanilla_terms *t, const uint32_t *roots,
+                      uint32_t nroots, vanilla_library *l,
+                      uint32_t min_size)
+{
+    return vanilla_mine_n(t, roots, nroots, l, min_size, 1);
+}
+
 void vanilla_library_init(vanilla_library *l)
 {
     if (!l) {
@@ -1549,6 +1556,9 @@ static uint32_t mcopy(vanilla_terms *t, uint32_t r,
         }
         return UINT32_MAX;
     case VANILLA_OP:
+        /* an operator is a leaf: it has no children to copy */
+        return vanilla_term_add(t, VANILLA_OP, n.id, UINT32_MAX,
+                                UINT32_MAX);
     case VANILLA_APP: {
         uint32_t a = mcopy(t, n.a, free_old, param, nfree, oldb, newb,
                            nbind);
@@ -1593,9 +1603,9 @@ static uint32_t mcopy(vanilla_terms *t, uint32_t r,
     }
 }
 
-uint32_t vanilla_mine(vanilla_terms *t, const uint32_t *roots,
-                      uint32_t nroots, vanilla_library *l,
-                      uint32_t min_size)
+uint32_t vanilla_mine_n(vanilla_terms *t, const uint32_t *roots,
+                        uint32_t nroots, vanilla_library *l,
+                        uint32_t min_size, uint32_t min_count)
 {
     mcand *cs = NULL;
     uint32_t nc = 0, cap = 0, added = 0, i;
@@ -1625,7 +1635,7 @@ uint32_t vanilla_mine(vanilla_terms *t, const uint32_t *roots,
         uint64_t *param;
         uint32_t body, k, libid, q;
 
-        if (c->count == 0) {
+        if (c->count < (min_count ? min_count : 1)) {
             continue;
         }
         if (c->hash != 0) {
@@ -1673,6 +1683,287 @@ uint32_t vanilla_mine(vanilla_terms *t, const uint32_t *roots,
     free(oldb);
     free(newb);
     return added;
+}
+
+/* ---- the incremental miner: a persistent candidate table ---- */
+
+struct vanilla_miner {
+    vanilla_terms *t;
+    uint32_t min_size, min_count;
+    mcand *cs;
+    uint32_t n, cap;
+    uint32_t *tab;      /* hash -> candidate index + 1 */
+    uint32_t tcap;
+    uint8_t *learned;   /* per candidate */
+    uint32_t *dirty;
+    uint32_t nd, dcap;
+    uint8_t *vis;
+    uint32_t *stack;
+    uint32_t vcap;
+};
+
+vanilla_miner *vanilla_miner_new(vanilla_terms *t, uint32_t min_size,
+                                 uint32_t min_count)
+{
+    vanilla_miner *m;
+
+    if (!t) {
+        return NULL;
+    }
+    m = calloc(1, sizeof(*m));
+    if (!m) {
+        return NULL;
+    }
+    m->t = t;
+    m->min_size = min_size ? min_size : 2;
+    /* no gate by default: a subterm is learned the first time it is
+       seen; the gate is optional insurance, not a requirement */
+    m->min_count = min_count ? min_count : 1;
+    return m;
+}
+
+static int miner_dirty(vanilla_miner *m, uint32_t idx)
+{
+    if (m->nd == m->dcap) {
+        uint32_t cap = m->dcap ? m->dcap * 2 : 256;
+        uint32_t *q = realloc(m->dirty, (size_t)cap * sizeof(*q));
+
+        if (!q) {
+            return -1;
+        }
+        m->dirty = q;
+        m->dcap = cap;
+    }
+    m->dirty[m->nd++] = idx;
+    return 0;
+}
+
+static int miner_tab_grow(vanilla_miner *m)
+{
+    uint32_t cap = m->tcap ? m->tcap * 2 : 4096;
+    uint32_t *tab = calloc(cap, sizeof(*tab));
+
+    if (!tab) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < m->n; i++) {
+        uint32_t s = (uint32_t)(m->cs[i].hash * 2654435761u) & (cap - 1);
+
+        while (tab[s]) {
+            s = (s + 1) & (cap - 1);
+        }
+        tab[s] = i + 1;
+    }
+    free(m->tab);
+    m->tab = tab;
+    m->tcap = cap;
+    return 0;
+}
+
+static int miner_find(const vanilla_miner *m, uint64_t h, uint32_t *idx)
+{
+    uint32_t s;
+
+    if (!m->tcap) {
+        return 0;
+    }
+    s = (uint32_t)(h * 2654435761u) & (m->tcap - 1);
+    while (m->tab[s]) {
+        uint32_t i = m->tab[s] - 1;
+
+        if (m->cs[i].hash == h) {
+            *idx = i;
+            return 1;
+        }
+        s = (s + 1) & (m->tcap - 1);
+    }
+    return 0;
+}
+
+int vanilla_miner_add(vanilla_miner *m, uint32_t root)
+{
+    vanilla_terms *t;
+    mwalk w;
+    int had = 0;
+
+    if (!m || root == UINT32_MAX || root >= m->t->n) {
+        return -1;
+    }
+    t = m->t;
+    if (m->vcap < t->n) {
+        uint8_t *vis = realloc(m->vis, t->n);
+        uint32_t *st = realloc(m->stack, (size_t)t->n * sizeof(*st));
+
+        if (!vis || !st) {
+            free(vis);
+            free(st);
+            return -1;
+        }
+        m->vis = vis;
+        m->stack = st;
+        m->vcap = t->n;
+    }
+    memset(m->vis, 0, t->n);
+    memset(&w, 0, sizeof(w));
+    m->stack[0] = root;
+    m->vis[root] = 1;
+    {
+        uint32_t sp = 1;
+
+        while (sp) {
+            uint32_t v = m->stack[--sp];
+            const vanilla_term *node = &t->v[v];
+            uint64_t h;
+
+            w.nbind = 0;
+            w.nfree = 0;
+            w.size = 0;
+            h = mcanon(t, v, &w, 0);
+            if (h && w.size >= m->min_size) {
+                uint32_t idx;
+
+                if (miner_find(m, h, &idx)) {
+                    m->cs[idx].count++;
+                    (void)miner_dirty(m, idx);
+                } else {
+                    if (m->n == m->cap) {
+                        uint32_t cap = m->cap ? m->cap * 2 : 4096;
+                        mcand *q = realloc(m->cs, (size_t)cap * sizeof(*q));
+                        uint8_t *lq = realloc(m->learned, cap);
+
+                        if (q) {
+                            m->cs = q;
+                            m->cap = cap;
+                        }
+                        if (lq) {
+                            m->learned = lq;
+                        }
+                        if (!q || !lq) {
+                            break;
+                        }
+                    }
+                    if ((uint64_t)(m->n + 1) * 10 >= (uint64_t)m->tcap * 7) {
+                        if (miner_tab_grow(m) != 0) {
+                            break;
+                        }
+                    }
+                    idx = m->n++;
+                    memset(&m->cs[idx], 0, sizeof(m->cs[idx]));
+                    m->learned[idx] = 0;
+                    m->cs[idx].hash = h;
+                    m->cs[idx].size = w.size;
+                    m->cs[idx].nfree = w.nfree;
+                    m->cs[idx].free_old = w.nfree
+                        ? malloc((size_t)w.nfree * sizeof(uint64_t)) : NULL;
+                    if (w.nfree && !m->cs[idx].free_old) {
+                        m->n--;
+                        break;
+                    }
+                    memcpy(m->cs[idx].free_old, w.free_old,
+                           (size_t)w.nfree * sizeof(uint64_t));
+                    m->cs[idx].rep = v;
+                    m->cs[idx].count = 1;
+                    {
+                        uint32_t s = (uint32_t)(h * 2654435761u) &
+                                     (m->tcap - 1);
+
+                        while (m->tab[s]) {
+                            s = (s + 1) & (m->tcap - 1);
+                        }
+                        m->tab[s] = idx + 1;
+                    }
+                    (void)miner_dirty(m, idx);
+                }
+            }
+            if (node->kind != VANILLA_VAR && node->kind != VANILLA_OP) {
+                if (node->a != UINT32_MAX && node->a < t->n &&
+                    !m->vis[node->a]) {
+                    m->vis[node->a] = 1;
+                    m->stack[sp++] = node->a;
+                }
+                if (node->b != UINT32_MAX && node->b < t->n &&
+                    !m->vis[node->b]) {
+                    m->vis[node->b] = 1;
+                    m->stack[sp++] = node->b;
+                }
+            }
+        }
+    }
+    free(w.binder);
+    free(w.free_old);
+    (void)had;
+    return 0;
+}
+
+uint32_t vanilla_miner_harvest(vanilla_miner *m, vanilla_library *l)
+{
+    vanilla_terms *t;
+    uint64_t *oldb = NULL, *newb = NULL;
+    uint32_t added = 0;
+
+    if (!m || !l) {
+        return 0;
+    }
+    t = m->t;
+    if (t->n) {
+        oldb = malloc((size_t)t->n * sizeof(uint64_t));
+        newb = malloc((size_t)t->n * sizeof(uint64_t));
+        if (!oldb || !newb) {
+            free(oldb);
+            free(newb);
+            return 0;
+        }
+    }
+    for (uint32_t d = 0; d < m->nd; d++) {
+        uint32_t idx = m->dirty[d];
+        mcand *c = &m->cs[idx];
+        uint64_t *param;
+        uint32_t body, libid;
+
+        if (m->learned[idx] || c->count < m->min_count) {
+            continue;
+        }
+        param = c->nfree ?
+            malloc((size_t)c->nfree * sizeof(uint64_t)) : NULL;
+        if (c->nfree && !param) {
+            continue;
+        }
+        for (uint32_t k = 0; k < c->nfree; k++) {
+            param[k] = vanilla_term_fresh(t);
+        }
+        body = mcopy(t, c->rep, c->free_old, param, c->nfree, oldb,
+                     newb, 0);
+        if (body != UINT32_MAX) {
+            libid = vanilla_library_add(l, body, c->nfree, param);
+            if (libid != UINT32_MAX) {
+                l->v[libid].shape = c->hash;
+                m->learned[idx] = 1;
+                added++;
+            }
+        }
+        free(param);
+    }
+    m->nd = 0;
+    free(oldb);
+    free(newb);
+    return added;
+}
+
+void vanilla_miner_free(vanilla_miner *m)
+{
+    if (!m) {
+        return;
+    }
+    for (uint32_t i = 0; i < m->n; i++) {
+        free(m->cs[i].free_old);
+    }
+    free(m->cs);
+    free(m->tab);
+    free(m->learned);
+    free(m->dirty);
+    free(m->vis);
+    free(m->stack);
+    free(m);
 }
 
 uint64_t vanilla_shape(const vanilla_terms *t, uint32_t body)
@@ -1751,4 +2042,741 @@ uint32_t vanilla_readout(const vanilla_terms *t, uint32_t root,
     }
     readout_rec(t, root, bind, 0, out, max, &n, 0);
     return n;
+}
+
+static void term_print(FILE *f, const vanilla_terms *t, uint32_t i)
+{
+    const vanilla_term *n;
+
+    if (i >= t->n) {
+        fputc('?', f);
+        return;
+    }
+    n = &t->v[i];
+    switch (n->kind) {
+    case VANILLA_VAR:
+        fprintf(f, "#0x%llx", (unsigned long long)n->id);
+        break;
+    case VANILLA_OP:
+        fprintf(f, "*0x%llx", (unsigned long long)n->id);
+        break;
+    case VANILLA_ABS:
+        fprintf(f, "(\\#0x%llx. ", (unsigned long long)n->id);
+        term_print(f, t, n->a);
+        fputc(')', f);
+        break;
+    case VANILLA_APP:
+        fputc('(', f);
+        term_print(f, t, n->a);
+        fputc(' ', f);
+        term_print(f, t, n->b);
+        fputc(')', f);
+        break;
+    case VANILLA_LET:
+        fprintf(f, "(let #0x%llx = ", (unsigned long long)n->id);
+        term_print(f, t, n->a);
+        fputs(" in ", f);
+        term_print(f, t, n->b);
+        fputc(')', f);
+        break;
+    case VANILLA_FIX:
+        fprintf(f, "(fix #0x%llx. ", (unsigned long long)n->id);
+        term_print(f, t, n->a);
+        fputc(')', f);
+        break;
+    default:
+        fputc('?', f);
+        break;
+    }
+}
+
+int vanilla_term_write(const vanilla_terms *t, uint32_t root, FILE *f)
+{
+    if (!t || !f || root >= t->n) {
+        return -1;
+    }
+    term_print(f, t, root);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Surface syntax: braced symbol sets, underscore array cells, star  */
+/* symbols, and named (let-bound) shared subterms.  Every walk is    */
+/* reachable-only: the cost is the term, never the whole arena.      */
+/* Read-only: the term, the DAG and every semantic stay put.         */
+/* ---------------------------------------------------------------- */
+
+typedef struct {
+    uint64_t *v;
+    uint32_t n, cap;
+} id_vec;
+
+static int id_push(id_vec *a, uint64_t id)
+{
+    if (a->n == a->cap) {
+        uint32_t cap = a->cap ? a->cap * 2 : 16;
+        uint64_t *v = realloc(a->v, (size_t)cap * sizeof(*v));
+
+        if (!v) {
+            return -1;
+        }
+        a->v = v;
+        a->cap = cap;
+    }
+    a->v[a->n++] = id;
+    return 0;
+}
+
+static int id_cmp(const void *pa, const void *pb)
+{
+    uint64_t a = *(const uint64_t *)pa;
+    uint64_t b = *(const uint64_t *)pb;
+
+    return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+static int id_has(const id_vec *a, uint64_t id)
+{
+    uint32_t lo = 0, hi = a->n;
+
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+
+        if (a->v[mid] == id) {
+            return 1;
+        }
+        if (a->v[mid] < id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    uint32_t *v;
+    uint32_t n, cap;
+} uvec;
+
+static int u32_push(uvec *a, uint32_t id)
+{
+    if (a->n == a->cap) {
+        uint32_t cap = a->cap ? a->cap * 2 : 16;
+        uint32_t *v = realloc(a->v, (size_t)cap * sizeof(*v));
+
+        if (!v) {
+            return -1;
+        }
+        a->v = v;
+        a->cap = cap;
+    }
+    a->v[a->n++] = id;
+    return 0;
+}
+
+static int u32_cmp(const void *pa, const void *pb)
+{
+    uint32_t a = *(const uint32_t *)pa;
+    uint32_t b = *(const uint32_t *)pb;
+
+    return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+/* An open-addressed set of node indices: a DFS never scans the arena. */
+typedef struct {
+    uint32_t *key;
+    uint8_t *used;
+    uint32_t mask, n;
+} id_set;
+
+static void set_free(id_set *s)
+{
+    free(s->key);
+    free(s->used);
+    memset(s, 0, sizeof(*s));
+}
+
+static int set_grow(id_set *s)
+{
+    uint32_t oldcap = s->mask ? s->mask + 1 : 0;
+    uint32_t cap = oldcap ? oldcap * 2 : 64;
+    uint32_t *key = malloc((size_t)cap * sizeof(*key));
+    uint8_t *used = calloc(cap, 1);
+    uint32_t i;
+
+    if (!key || !used) {
+        free(key);
+        free(used);
+        return -1;
+    }
+    for (i = 0; i < oldcap; i++) {
+        uint32_t h;
+
+        if (!s->used[i]) {
+            continue;
+        }
+        h = (s->key[i] * 2654435761u) & (cap - 1);
+        while (used[h]) {
+            h = (h + 1) & (cap - 1);
+        }
+        used[h] = 1;
+        key[h] = s->key[i];
+    }
+    free(s->key);
+    free(s->used);
+    s->key = key;
+    s->used = used;
+    s->mask = cap - 1;
+    return 0;
+}
+
+static int set_add(id_set *s, uint32_t id)
+{
+    uint32_t h;
+
+    if (!s->mask || (s->n + 1) * 10 >= (s->mask + 1) * 7) {
+        if (set_grow(s) != 0) {
+            return -1;
+        }
+    }
+    h = (id * 2654435761u) & s->mask;
+    while (s->used[h]) {
+        if (s->key[h] == id) {
+            return 0;
+        }
+        h = (h + 1) & s->mask;
+    }
+    s->used[h] = 1;
+    s->key[h] = id;
+    s->n++;
+    return 0;
+}
+
+static int set_has(const id_set *s, uint32_t id)
+{
+    uint32_t h;
+
+    if (!s->mask) {
+        return 0;
+    }
+    h = (id * 2654435761u) & s->mask;
+    while (s->used[h]) {
+        if (s->key[h] == id) {
+            return 1;
+        }
+        h = (h + 1) & s->mask;
+    }
+    return 0;
+}
+
+/* Every node reachable from root, sorted by arena index (children
+ * first: a constructor is interned after its children). */
+static int reachable(const vanilla_terms *t, uint32_t root, uvec *out)
+{
+    id_set seen = { 0 };
+    uvec stack = { 0 }, vec = { 0 };
+
+    memset(out, 0, sizeof(*out));
+    if (u32_push(&stack, root) != 0) {
+        return -1;
+    }
+    while (stack.n) {
+        uint32_t r = stack.v[--stack.n];
+        const vanilla_term *n;
+
+        if (r == UINT32_MAX || r >= t->n || set_has(&seen, r)) {
+            continue;
+        }
+        if (set_add(&seen, r) != 0 || u32_push(&vec, r) != 0) {
+            goto fail;
+        }
+        n = &t->v[r];
+        if (n->a != UINT32_MAX && u32_push(&stack, n->a) != 0) {
+            goto fail;
+        }
+        if (n->b != UINT32_MAX && u32_push(&stack, n->b) != 0) {
+            goto fail;
+        }
+    }
+    if (vec.n) {
+        qsort(vec.v, vec.n, sizeof(*vec.v), u32_cmp);
+    }
+    *out = vec;
+    free(stack.v);
+    set_free(&seen);
+    return 0;
+fail:
+    free(stack.v);
+    free(vec.v);
+    set_free(&seen);
+    return -1;
+}
+
+static uint32_t find_pos(const uvec *v, uint32_t id)
+{
+    uint32_t lo = 0, hi = v->n;
+
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+
+        if (v->v[mid] == id) {
+            return mid;
+        }
+        if (v->v[mid] < id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return UINT32_MAX;
+}
+
+int vanilla_array_cell(const vanilla_array *a, uint64_t v, uint32_t *sub)
+{
+    uint64_t off, stride = 1;
+    int k;
+
+    if (!a || !sub || a->ndim == 0 || a->ndim > VANILLA_ARRAY_MAX_DIM ||
+        v < a->base) {
+        return -1;
+    }
+    off = v - a->base;
+    for (k = (int)a->ndim - 1; k >= 0; k--) {
+        if (a->extent[k] == 0) {
+            return -1;
+        }
+        sub[k] = (uint32_t)((off / stride) % a->extent[k]);
+        stride *= a->extent[k];
+    }
+    return off < stride ? 0 : -1;
+}
+
+/* #0xN, or #0xN_i_j when the register is a cell of a declared array. */
+static void surface_reg(FILE *f, uint64_t id, const vanilla_surface *s)
+{
+    uint32_t i, k, sub[VANILLA_ARRAY_MAX_DIM];
+
+    if (s) {
+        for (i = 0; i < s->narrays; i++) {
+            if (vanilla_array_cell(&s->arrays[i], id, sub) != 0) {
+                continue;
+            }
+            fprintf(f, "#0x%llx", (unsigned long long)s->arrays[i].base);
+            for (k = 0; k < s->arrays[i].ndim; k++) {
+                fprintf(f, "_%u", sub[k]);
+            }
+            return;
+        }
+    }
+    fprintf(f, "#0x%llx", (unsigned long long)id);
+}
+
+/* One struct member: a symbol, a struct's name (reuse), or an inline
+ * braced set (nesting).  A name prints as a name, never expanded. */
+static void surface_member(FILE *f, const vanilla_member *m,
+                           const vanilla_surface *s)
+{
+    uint32_t i;
+
+    switch (m->kind) {
+    case VANILLA_MEMBER_SYMBOL:
+        if (m->sym.kind == VANILLA_STAR) {
+            fprintf(f, "*0x%llx", (unsigned long long)m->sym.id);
+        } else {
+            surface_reg(f, m->sym.id, s);
+        }
+        break;
+    case VANILLA_MEMBER_STRUCT:
+        fprintf(f, "#0x%llx", (unsigned long long)m->id);
+        break;
+    default:   /* VANILLA_MEMBER_SET */
+        fputc('{', f);
+        for (i = 0; i < m->nset; i++) {
+            if (i) {
+                fputs(", ", f);
+            } else {
+                fputc(' ', f);
+            }
+            surface_member(f, &m->set[i], s);
+        }
+        fputs(m->nset ? " }" : "}", f);
+        break;
+    }
+}
+
+int vanilla_term_write_structs(const vanilla_surface *s, FILE *f)
+{
+    uint32_t i, k;
+
+    if (!s || !f) {
+        return -1;
+    }
+    for (i = 0; i < s->nstructs; i++) {
+        const vanilla_struct *st = &s->structs[i];
+
+        if (!st->defined) {
+            fprintf(f, "#0x%llx; ", (unsigned long long)st->id);
+            continue;
+        }
+        fprintf(f, "#0x%llx = {", (unsigned long long)st->id);
+        for (k = 0; k < st->nmembers; k++) {
+            if (k) {
+                fputc(',', f);
+            }
+            fputc(' ', f);
+            surface_member(f, &st->members[k], s);
+        }
+        fputs(" }; ", f);
+    }
+    return 0;
+}
+
+/* Every variable in this subtree is bound inside it: the subtree can
+ * be hoisted to a let without capturing anything. */
+static int closed_local(const vanilla_terms *t, uint32_t r)
+{
+    id_set seen = { 0 };
+    uvec stack = { 0 };
+    id_vec vars = { 0 }, binders = { 0 };
+    int closed = 1;
+    uint32_t i;
+
+    if (u32_push(&stack, r) != 0) {
+        closed = 0;
+    }
+    while (closed && stack.n) {
+        uint32_t x = stack.v[--stack.n];
+        const vanilla_term *n;
+
+        if (x == UINT32_MAX || x >= t->n || set_has(&seen, x)) {
+            continue;
+        }
+        if (set_add(&seen, x) != 0) {
+            closed = 0;
+            break;
+        }
+        n = &t->v[x];
+        switch (n->kind) {
+        case VANILLA_VAR:
+            if (id_push(&vars, n->id) != 0) {
+                closed = 0;
+            }
+            break;
+        case VANILLA_OP:
+            break;
+        case VANILLA_ABS:
+        case VANILLA_FIX:
+            if (id_push(&binders, n->id) != 0 ||
+                u32_push(&stack, n->a) != 0) {
+                closed = 0;
+            }
+            break;
+        case VANILLA_LET:
+            if (id_push(&binders, n->id) != 0 ||
+                u32_push(&stack, n->a) != 0 ||
+                u32_push(&stack, n->b) != 0) {
+                closed = 0;
+            }
+            break;
+        case VANILLA_APP:
+            if (u32_push(&stack, n->a) != 0 ||
+                u32_push(&stack, n->b) != 0) {
+                closed = 0;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (closed && binders.n) {
+        qsort(binders.v, binders.n, sizeof(*binders.v), id_cmp);
+    }
+    for (i = 0; closed && i < vars.n; i++) {
+        if (!id_has(&binders, vars.v[i])) {
+            closed = 0;
+        }
+    }
+    free(stack.v);
+    free(vars.v);
+    free(binders.v);
+    set_free(&seen);
+    return closed;
+}
+
+int vanilla_term_write_set(const vanilla_terms *t, uint32_t root,
+                           const vanilla_surface *s, FILE *f)
+{
+    uvec vec;
+    id_vec vars = { 0 }, ops = { 0 }, binders = { 0 };
+    uint32_t i;
+    int first = 1, ok = 1, rc = -1;
+
+    if (!t || !f || root >= t->n) {
+        return -1;
+    }
+    if (reachable(t, root, &vec) != 0) {
+        return -1;
+    }
+    for (i = 0; i < vec.n; i++) {
+        const vanilla_term *n = &t->v[vec.v[i]];
+
+        switch (n->kind) {
+        case VANILLA_VAR:
+            if (id_push(&vars, n->id) != 0) {
+                ok = 0;
+            }
+            break;
+        case VANILLA_OP:
+            if (id_push(&ops, n->id) != 0) {
+                ok = 0;
+            }
+            break;
+        case VANILLA_ABS:
+        case VANILLA_LET:
+        case VANILLA_FIX:
+            if (id_push(&binders, n->id) != 0) {
+                ok = 0;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if (!ok) {
+        goto out;
+    }
+    if (binders.n) {
+        qsort(binders.v, binders.n, sizeof(*binders.v), id_cmp);
+    }
+    if (vars.n) {
+        qsort(vars.v, vars.n, sizeof(*vars.v), id_cmp);
+    }
+    if (ops.n) {
+        qsort(ops.v, ops.n, sizeof(*ops.v), id_cmp);
+    }
+    fputs("#S = { ", f);
+    for (i = 0; i < vars.n; i++) {
+        if ((i && vars.v[i] == vars.v[i - 1]) ||
+            id_has(&binders, vars.v[i])) {
+            continue;
+        }
+        if (!first) {
+            fputs(", ", f);
+        }
+        first = 0;
+        surface_reg(f, vars.v[i], s);
+    }
+    for (i = 0; i < ops.n; i++) {
+        if (i && ops.v[i] == ops.v[i - 1]) {
+            continue;
+        }
+        if (!first) {
+            fputs(", ", f);
+        }
+        first = 0;
+        fprintf(f, "*0x%llx", (unsigned long long)ops.v[i]);
+    }
+    fputs(" }", f);
+    rc = 0;
+out:
+    free(vec.v);
+    free(vars.v);
+    free(ops.v);
+    free(binders.v);
+    return rc;
+}
+
+static void sw_expr(const vanilla_terms *t, const vanilla_surface *s,
+                    const uvec *vec, const uint64_t *name, uint32_t r,
+                    uint32_t self, FILE *f)
+{
+    const vanilla_term *n;
+    uint32_t pos;
+
+    if (r == UINT32_MAX || r >= t->n) {
+        fputc('?', f);
+        return;
+    }
+    pos = find_pos(vec, r);
+    if (pos != UINT32_MAX && r != self && name[pos] != UINT64_MAX) {
+        fprintf(f, "#0x%llx", (unsigned long long)name[pos]);
+        return;
+    }
+    /* Struct view over terms: a spine headed by the surface's star
+       constructor prints as a braced struct; members print recursively,
+       so a struct can nest. */
+    if (s && s->carity && s->carity <= 8) {
+        uint32_t args[8];
+        uint32_t cur = r;
+        int ok = 1;
+
+        for (uint32_t k = s->carity; k-- > 0;) {
+            const vanilla_term *node;
+
+            if (cur >= t->n) {
+                ok = 0;
+                break;
+            }
+            node = &t->v[cur];
+            if (node->kind != VANILLA_APP) {
+                ok = 0;
+                break;
+            }
+            args[k] = node->b;
+            cur = node->a;
+        }
+        if (ok && cur < t->n && t->v[cur].kind == VANILLA_OP &&
+            t->v[cur].id == s->ctor) {
+            fputc('{', f);
+            for (uint32_t k = 0; k < s->carity; k++) {
+                if (k) {
+                    fputs(", ", f);
+                } else {
+                    fputc(' ', f);
+                }
+                sw_expr(t, s, vec, name, args[k], UINT32_MAX, f);
+            }
+            fputs(" }", f);
+            return;
+        }
+    }
+    n = &t->v[r];
+    switch (n->kind) {
+    case VANILLA_VAR:
+        surface_reg(f, n->id, s);
+        break;
+    case VANILLA_OP:
+        fprintf(f, "*0x%llx", (unsigned long long)n->id);
+        break;
+    case VANILLA_APP:
+        fputc('(', f);
+        sw_expr(t, s, vec, name, n->a, UINT32_MAX, f);
+        fputc(' ', f);
+        sw_expr(t, s, vec, name, n->b, UINT32_MAX, f);
+        fputc(')', f);
+        break;
+    case VANILLA_ABS:
+        fputs("(\\", f);
+        surface_reg(f, n->id, s);
+        fputs(". ", f);
+        sw_expr(t, s, vec, name, n->a, UINT32_MAX, f);
+        fputc(')', f);
+        break;
+    case VANILLA_LET:
+        fputs("(let ", f);
+        surface_reg(f, n->id, s);
+        fputs(" = ", f);
+        sw_expr(t, s, vec, name, n->a, UINT32_MAX, f);
+        fputs(" in ", f);
+        sw_expr(t, s, vec, name, n->b, UINT32_MAX, f);
+        fputc(')', f);
+        break;
+    case VANILLA_FIX:
+        fputs("(fix ", f);
+        surface_reg(f, n->id, s);
+        fputs(". ", f);
+        sw_expr(t, s, vec, name, n->a, UINT32_MAX, f);
+        fputc(')', f);
+        break;
+    default:
+        fputc('?', f);
+        break;
+    }
+}
+
+int vanilla_term_write_surface(const vanilla_terms *t, uint32_t root,
+                               const vanilla_surface *s, FILE *f)
+{
+    uvec vec;
+    uint64_t *occ = NULL, *name = NULL, next_name = 1;
+    uint32_t i, k, rootpos, nlets = 0;
+    int rc = -1;
+
+    if (!t || !f || root >= t->n) {
+        return -1;
+    }
+    if (s && s->nstructs && vanilla_term_write_structs(s, f) != 0) {
+        return -1;
+    }
+    if (vanilla_term_write_set(t, root, s, f) != 0) {
+        return -1;
+    }
+    fputc(' ', f);
+    if (reachable(t, root, &vec) != 0) {
+        return -1;
+    }
+    k = vec.n;
+    occ = calloc(k ? k : 1, sizeof(*occ));
+    name = malloc((size_t)(k ? k : 1) * sizeof(*name));
+    if (!occ || !name) {
+        goto out;
+    }
+    for (i = 0; i < k; i++) {
+        const vanilla_term *n = &t->v[vec.v[i]];
+
+        name[i] = UINT64_MAX;
+        if (n->kind != VANILLA_APP && n->id + 1 > next_name) {
+            next_name = n->id + 1;
+        }
+    }
+    rootpos = find_pos(&vec, root);
+    if (rootpos == UINT32_MAX) {
+        goto out;
+    }
+    occ[rootpos] = 1;
+    for (i = k; i-- > 0;) {
+        const vanilla_term *n = &t->v[vec.v[i]];
+        uint64_t c = occ[i];
+
+        if (c == 0) {
+            continue;
+        }
+        if (c > (1ULL << 40)) {
+            c = 1ULL << 40;
+        }
+        if (n->a != UINT32_MAX) {
+            uint32_t p = find_pos(&vec, n->a);
+
+            if (p != UINT32_MAX) {
+                occ[p] = (occ[p] > (1ULL << 40) - c)
+                    ? (1ULL << 40) : occ[p] + c;
+            }
+        }
+        if (n->b != UINT32_MAX) {
+            uint32_t p = find_pos(&vec, n->b);
+
+            if (p != UINT32_MAX) {
+                occ[p] = (occ[p] > (1ULL << 40) - c)
+                    ? (1ULL << 40) : occ[p] + c;
+            }
+        }
+    }
+    for (i = 0; i < k; i++) {
+        const vanilla_term *n = &t->v[vec.v[i]];
+
+        if (occ[i] > 1 && n->kind != VANILLA_VAR &&
+            n->kind != VANILLA_OP && closed_local(t, vec.v[i])) {
+            name[i] = next_name++;
+            nlets++;
+        }
+    }
+    for (i = 0; i < k; i++) {
+        if (name[i] == UINT64_MAX) {
+            continue;
+        }
+        fprintf(f, "(let #0x%llx = ", (unsigned long long)name[i]);
+        sw_expr(t, s, &vec, name, vec.v[i], vec.v[i], f);
+        fputs(" in ", f);
+    }
+    sw_expr(t, s, &vec, name, root, UINT32_MAX, f);
+    for (i = 0; i < nlets; i++) {
+        fputc(')', f);
+    }
+    rc = 0;
+out:
+    free(occ);
+    free(name);
+    free(vec.v);
+    return rc;
 }

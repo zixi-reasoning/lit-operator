@@ -32,6 +32,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -127,6 +128,105 @@ typedef struct {
 
 void vanilla_terms_init(vanilla_terms *t);
 void vanilla_terms_free(vanilla_terms *t);
+
+/* Write a term in the box's own syntax: (\#0xN. ...), (a b), #0xN,
+ * *0xN, (let ...), (fix ...).  Read-only: it prints, it does not run
+ * or change the term.  Returns 0, or -1 on a bad root. */
+int vanilla_term_write(const vanilla_terms *t, uint32_t root, FILE *f);
+
+/* ---------------------------------------------------------------- */
+/* Surface syntax.  The box's own high-level forms, written out:     */
+/*                                                                   */
+/*   #S = { #0xA, *0x0 }   a braced struct: a set of symbols         */
+/*   #0xN;                  a struct declaration                     */
+/*   #0xN = { ... };        a struct definition                      */
+/*   { #0xB, #0xN }         reuse and nesting inside a struct        */
+/*   { *0xN, #0xN, ... }    a struct term: the ctor star and members  */
+/*   #0xN_i_j              an underscore array register: cell (i,j)  */
+/*   *0xN                  a star: a host function/operator symbol  */
+/*   let #0xN = t in t     a name: a shared subterm, a function      */
+/*                                                                   */
+/* A struct name is a register, so it is used like a value: a member
+ * of another struct, declared before its definition, nested at any
+ * depth.  The term's own free symbols still print as #S = { ... }. */
+/* A shared DAG subterm is bound once by let and referred to by its  */
+/* register afterwards, so the text is the term's size, not the size */
+/* of its tree expansion.  A register that is a cell of a declared   */
+/* array prints with underscores; a star prints as a star.  Writing  */
+/* changes nothing: the term, the DAG and its meaning stay put.      */
+/* ---------------------------------------------------------------- */
+
+#define VANILLA_ARRAY_MAX_DIM 4
+#define VANILLA_SURFACE_MAX_ARRAYS 8
+
+typedef struct {
+    uint64_t base;                          /* #0xbase */
+    uint32_t ndim;                          /* 1..VANILLA_ARRAY_MAX_DIM */
+    uint32_t extent[VANILLA_ARRAY_MAX_DIM]; /* row-major extents */
+} vanilla_array;
+
+/* A braced struct is a set of symbols bound to a name.  The name is a
+ * register, and it is a value like any other: it can be declared
+ * without a body, defined with one, used as a member of another struct
+ * (reuse), and a member can itself be a braced set (nesting).
+ *
+ *     #0x1;                              declaration
+ *     #0x2 = { #0xA, *0x0 };             definition
+ *     #0x3 = { #0x2, { #0xB, *0x1 } };   reuse and nesting
+ *
+ * The box never interprets a struct; it is a surface shape over the
+ * symbols, and the host owns the meaning.  A struct reference prints
+ * its name, never its expansion, so a cycle is impossible in the text.
+ */
+typedef enum {
+    VANILLA_MEMBER_SYMBOL = 0,   /* one symbol: #0xN / #0xN_i_j / *0xN */
+    VANILLA_MEMBER_STRUCT = 1,   /* #0xN: another struct, reused */
+    VANILLA_MEMBER_SET = 2       /* { ... }: an anonymous nested set */
+} vanilla_member_kind;
+
+typedef struct vanilla_member {
+    uint32_t kind;
+    vanilla_symbol sym;               /* SYMBOL */
+    uint64_t id;                      /* STRUCT: the other struct's name */
+    const struct vanilla_member *set; /* SET: inline members */
+    uint32_t nset;
+} vanilla_member;
+
+typedef struct {
+    uint64_t id;                      /* the name: #0xN */
+    int defined;                      /* 0 = declaration only */
+    const vanilla_member *members;
+    uint32_t nmembers;
+} vanilla_struct;
+
+typedef struct {
+    const vanilla_array *arrays;
+    uint32_t narrays;
+    const vanilla_struct *structs;
+    uint32_t nstructs;
+    /* Struct view over terms: an application spine headed by the star
+       `ctor` with `carity` arguments prints as { m0, m1, ... }, and a
+       member that is itself such a spine nests.  0 = no struct view. */
+    uint64_t ctor;
+    uint32_t carity;
+} vanilla_surface;
+
+/* Print the declared and defined structs, in host order, so a
+ * definition can name a struct declared later.  Returns 0, or -1. */
+int vanilla_term_write_structs(const vanilla_surface *s, FILE *f);
+
+/* The cell (sub[0..ndim-1]) of `a` that flattens to `v`.  Returns 0
+ * and fills sub, or -1 when v is not a cell of the array. */
+int vanilla_array_cell(const vanilla_array *a, uint64_t v, uint32_t *sub);
+
+/* The free-symbol set, as a braced struct: #S = { #0xA, *0x0 } */
+int vanilla_term_write_set(const vanilla_terms *t, uint32_t root,
+                           const vanilla_surface *s, FILE *f);
+
+/* The whole surface: the set line, then the term with named shared
+ * subterms and subscripted array registers.  `s` may be NULL. */
+int vanilla_term_write_surface(const vanilla_terms *t, uint32_t root,
+                               const vanilla_surface *s, FILE *f);
 
 /* A contiguous row-major register index: base + sum(sub[k]*stride[k]).
  * Any ndim; 0 is a scalar register.  Returns 0 and writes the flat
@@ -250,6 +350,23 @@ uint32_t vanilla_library_add(vanilla_library *l, uint32_t body,
 uint32_t vanilla_mine(vanilla_terms *t, const uint32_t *roots,
                       uint32_t nroots, vanilla_library *l,
                       uint32_t min_size);
+
+/* The same walk with a frequency gate: only a subterm seen at least
+ * min_count times is abstracted.  This is DreamCoder's "frequent
+ * subterms" criterion, not a cap on the library. */
+uint32_t vanilla_mine_n(vanilla_terms *t, const uint32_t *roots,
+                        uint32_t nroots, vanilla_library *l,
+                        uint32_t min_size, uint32_t min_count);
+
+/* The incremental miner: the candidate table lives across calls, so
+ * each new dream costs O(its size), not O(the corpus).  Add the dream,
+ * then harvest the frequent subterms that just crossed the gate. */
+typedef struct vanilla_miner vanilla_miner;
+vanilla_miner *vanilla_miner_new(vanilla_terms *t, uint32_t min_size,
+                                 uint32_t min_count);
+int vanilla_miner_add(vanilla_miner *m, uint32_t root);
+uint32_t vanilla_miner_harvest(vanilla_miner *m, vanilla_library *l);
+void vanilla_miner_free(vanilla_miner *m);
 
 /* The canonical shape hash of a term: free registers numbered by first
  * occurrence.  Derivable from the term; never stored. */

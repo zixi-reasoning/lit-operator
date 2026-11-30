@@ -216,6 +216,12 @@ typedef struct {
     int (*eval)(void *ctx, const lit_action *path, size_t path_len,
                 const lit_action *act, uint64_t child_g,
                 lit_key *child, int *goal, int *dead);
+    /* Optional O(1) restore.  The operator calls it with the popped
+       node's key before asking the host for actions; returning 0 means
+       the world is already at that node, so the host may skip the reset
+       plus path replay.  Non-zero is not an error: the host falls back
+       to its own restore. */
+    int (*seek)(void *ctx, const lit_key *key);
     void (*event)(void *ctx, const lit_action *path, size_t path_len,
                   uint64_t pops, uint64_t nodes, size_t open,
                   double g, double f, int goal);
