@@ -57,6 +57,8 @@ typedef struct lit_machine {
     int owns_state;      /* a was allocated by the core */
     uint32_t bits;       /* L: symbol width, 1..64 */
     uint64_t mask;       /* (1<<L)-1, or ~0 for L=64 */
+    uint32_t levels;     /* flat exponent: ceil(log2(n)); 6 for n=64 */
+    uint32_t halt;       /* hard halt: n + 1; 65 for n=64 */
 } lit_machine;
 
 /* Copy `state` (n*k words) into the machine.  Returns 0, or -1 on OOM. */

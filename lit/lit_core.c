@@ -120,6 +120,7 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
 {
     size_t count;
     size_t n = (size_t)m->n;
+    uint32_t lv = m->levels ? m->levels : 1;
 
     if (n == 0 || m->k == 0) {
         return -1;
@@ -128,7 +129,7 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
         return -1;
     }
     count = (size_t)m->k * n;
-    if (count > SIZE_MAX / LIT_FLAT) {
+    if (count > SIZE_MAX / lv) {
         return -1;
     }
     m->owns_state = own_state;
@@ -139,8 +140,8 @@ static int machine_alloc(lit_machine *m, uint64_t *state, int own_state)
     m->weight = malloc(count * sizeof(uint64_t));
     m->dist = malloc((size_t)m->k * sizeof(uint64_t));
     m->diff = malloc(count * sizeof(uint64_t));
-    m->flat_src = malloc(count * LIT_FLAT * sizeof(uint32_t));
-    m->flat_gain = malloc(count * LIT_FLAT * sizeof(uint64_t));
+    m->flat_src = malloc(count * lv * sizeof(uint32_t));
+    m->flat_gain = malloc(count * lv * sizeof(uint64_t));
     m->flat_as = malloc(n * sizeof(uint32_t));
     m->flat_bs = malloc(n * sizeof(uint32_t));
     m->flat_ag = malloc(n * sizeof(uint64_t));
@@ -173,6 +174,11 @@ static int machine_setup(lit_machine *m, uint64_t *state,
     m->k = k;
     m->bits = bits;
     m->mask = (bits == 64) ? ~(uint64_t)0 : (((uint64_t)1 << bits) - 1);
+    m->levels = 0;
+    while (m->levels < 31 && ((uint32_t)1 << m->levels) < n) {
+        m->levels++;
+    }
+    m->halt = n + 1;
     if (machine_alloc(m, state, own) != 0) {
         return -1;
     }
@@ -226,13 +232,13 @@ static void machine_rebuild_flat(lit_machine *m)
     for (uint32_t cc = 0; cc < k; cc++) {
         memcpy(as, m->src + (size_t)cc * n, (size_t)n * sizeof(uint32_t));
         memcpy(ag, m->gain + (size_t)cc * n, (size_t)n * sizeof(uint64_t));
-        for (uint32_t c = 0; c < LIT_FLAT; c++) {
+        for (uint32_t c = 0; c < m->levels; c++) {
             compose_flat(as, ag, as, ag, bs, bg, n, n);
             { uint32_t *p = as; as = bs; bs = p; }
             { uint64_t *p = ag; ag = bg; bg = p; }
-            memcpy(m->flat_src + ((size_t)cc * LIT_FLAT + c) * n, as,
+            memcpy(m->flat_src + ((size_t)cc * m->levels + c) * n, as,
                    (size_t)n * sizeof(uint32_t));
-            memcpy(m->flat_gain + ((size_t)cc * LIT_FLAT + c) * n, ag,
+            memcpy(m->flat_gain + ((size_t)cc * m->levels + c) * n, ag,
                    (size_t)n * sizeof(uint64_t));
         }
     }
@@ -260,11 +266,18 @@ static void machine_transfer(lit_machine *m)
         size_t base = (size_t)cc * n;
         const uint64_t *V = m->V + base;
         uint64_t *next = m->prev + base;
-        const uint32_t *src = m->flat_src +
-            ((size_t)cc * LIT_FLAT + (LIT_FLAT - 1)) * n;
-        const uint64_t *gain = m->flat_gain +
-            ((size_t)cc * LIT_FLAT + (LIT_FLAT - 1)) * n;
+        const uint32_t *src;
+        const uint64_t *gain;
 
+        if (m->levels == 0) {
+            src = m->src + base;
+            gain = m->gain + base;
+        } else {
+            src = m->flat_src +
+                ((size_t)cc * m->levels + (m->levels - 1)) * n;
+            gain = m->flat_gain +
+                ((size_t)cc * m->levels + (m->levels - 1)) * n;
+        }
         for (uint32_t i = 0; i < n; i++) {
             next[i] = (V[src[i]] * gain[i]) & m->mask;
         }
@@ -331,8 +344,8 @@ void lit_machine_run(lit_machine *m, uint64_t max_cycles,
     if (max_cycles == 0) {
         max_cycles = 1;          /* one tick is F^64: one step, early halt */
     }
-    if (max_cycles > LIT_HALT) {
-        max_cycles = LIT_HALT;   /* the hard halt never exceeds 65 */
+    if (max_cycles > m->halt) {
+        max_cycles = m->halt;    /* the hard halt is n + 1 (65 at n=64) */
     }
     for (;;) {
         lit_machine_step(m);

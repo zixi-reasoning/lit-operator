@@ -27,11 +27,38 @@ DO tree, nothing above it.
   benchmarks, code generation) live outside the product tree and are not
   committed.
 
+- `lit/vanilla_lambda.c` / `lit/vanilla_lambda.h` — the Vanilla λ
+  arithmetic core (香草 λ 算子盒): pure lambda, a hash-consed term DAG,
+  globally unique binder registers (`#0xN`), function/operator pointer
+  symbols (`*0xN`), Church numerals and Church arithmetic, `fix` for
+  unbounded loops, a call-by-need normalizer with caller fuel, and the
+  DreamCoder mining walk.  A symbol is one braced struct; a set is a
+  braced array.  `#0xN_i_j` is a contiguous multidimensional register
+  index, flattened row-major by `vanilla_index` (host strides, any
+  ndim), so scalars never need a pool.  There is no scoring function
+  and no host op semantics.
+- `lit/vanilla_dream.c` / `lit/vanilla_dream.h` — the pure-dreaming
+  DreamCoder: no task, no oracle, no score.  It grows lambda terms one
+  DO at a time, pops the cheapest from the frontier, and emits every
+  dream.  The only order is Occam: each DO step and the tree depth feed
+  the operator's explosion `h = e^g - 1`, ranked as `log(e^g + g)` in
+  the negative-log domain.  The caller's halt condition is the only
+  stop.
+- `lit/vanilla_react.c` / `lit/vanilla_react.h` — the ReAct frontend,
+  a game console: observe a plain frame, dream in the isolated
+  backend, execute the latest dream on the frame as Church numerals,
+  read out, and act through a plain legal-action interface.  The host
+  sees frames, tokens, and actions only; no lambda type crosses the
+  interface.  One tick is observe -> dream -> execute -> act, and the
+  persistent dreamer can be stepped separately for the foreground /
+  background split.  `lit/vanilla_operator.*` is only the operator and
+  its DO tree.
+
 The machine belongs on the physical machine. Everything between the
 cores and the metal — Linux, compilers, UML, brute-force translators,
 host drivers — is a showpiece, not the product. If it differs from the
 metal, it cannot reach the optimum.
 
 No Python, no UML, no third-party Linux port, no build harness, no
-samples, no agent wrapper, no prompt packaging. Just the operator and
-its DO tree.
+samples, no agent wrapper, no prompt packaging. Just the operator, its
+DO tree, the λ arithmetic core, and the dreamer.

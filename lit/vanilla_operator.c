@@ -1,172 +1,16 @@
-/* vanilla_operator.c — the generic Vanilla operator: DO node arena, state
- * pool, and the A* priority queue.  No game, no ARC, no Python: the
- * caller supplies the machine, the indices, and the oracle. */
+/* vanilla_operator.c — the generic Vanilla operator: DO node arena and
+ * the A* priority queue.  The tree stores interventions, not machine
+ * states: a node's state is replayed from its DO chain.  No game, no
+ * ARC, no Python: the caller supplies the machine, the indices, and the
+ * oracle. */
 #include "vanilla_operator.h"
 
+#include <float.h>
+#include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ---------------------------------------------------------------- */
-/* State pool: V + wiring + dist, one complete machine per node.     */
-/* ---------------------------------------------------------------- */
-
-static int pool_grow(lit_state_pool *p)
-{
-    size_t cap;
-    size_t words = p->words;
-    size_t clusters = p->clusters;
-    uint64_t *v, *gain, *weight, *dist, *diff;
-    uint32_t *src;
-
-    if (p->cap == 0) {
-        cap = 1024;
-    } else {
-        if (p->cap > SIZE_MAX / 2) {
-            return -1;
-        }
-        cap = p->cap * 2;
-    }
-    if (words == 0 || clusters == 0 ||
-        cap > SIZE_MAX / words / sizeof(uint64_t) ||
-        cap > SIZE_MAX / words / sizeof(uint32_t) ||
-        cap > SIZE_MAX / clusters / sizeof(uint64_t)) {
-        return -1;
-    }
-    v = realloc(p->v, cap * words * sizeof(uint64_t));
-    if (!v) {
-        return -1;
-    }
-    p->v = v;
-    src = realloc(p->src, cap * words * sizeof(uint32_t));
-    if (!src) {
-        return -1;
-    }
-    p->src = src;
-    gain = realloc(p->gain, cap * words * sizeof(uint64_t));
-    if (!gain) {
-        return -1;
-    }
-    p->gain = gain;
-    weight = realloc(p->weight, cap * words * sizeof(uint64_t));
-    if (!weight) {
-        return -1;
-    }
-    p->weight = weight;
-    diff = realloc(p->diff, cap * words * sizeof(uint64_t));
-    if (!diff) {
-        return -1;
-    }
-    p->diff = diff;
-    dist = realloc(p->dist, cap * clusters * sizeof(uint64_t));
-    if (!dist) {
-        return -1;
-    }
-    p->dist = dist;
-    p->cap = cap;
-    return 0;
-}
-
-int lit_state_pool_capture(lit_state_pool *p, const lit_machine *m,
-                           uint32_t *id)
-{
-    uint64_t words64;
-    size_t words;
-
-    if (!p || !m || !id || !m->V || !m->src || !m->gain ||
-        !m->weight || !m->dist || !m->diff || m->n == 0 || m->k == 0 ||
-        m->bits < 1 || m->bits > 64 || m->pending) {
-        return -1;
-    }
-    words64 = (uint64_t)m->n * m->k;
-    if (words64 > UINT32_MAX) {
-        return -1;
-    }
-    words = (size_t)words64;
-    if (p->words == 0) {
-        p->words = (uint32_t)words;
-        p->slots = m->n;
-        p->clusters = m->k;
-        p->bits = m->bits;
-    } else if (p->words != (uint32_t)words || p->slots != m->n ||
-               p->clusters != m->k || p->bits != m->bits) {
-        return -1;
-    }
-    if (p->n >= UINT32_MAX) {
-        return -1;
-    }
-    if (p->n == p->cap && pool_grow(p) != 0) {
-        return -1;
-    }
-    {
-        size_t base = p->n * words;
-        size_t dbase = p->n * (size_t)p->clusters;
-
-        memcpy(p->v + base, m->V, words * sizeof(uint64_t));
-        memcpy(p->src + base, m->src, words * sizeof(uint32_t));
-        memcpy(p->gain + base, m->gain, words * sizeof(uint64_t));
-        memcpy(p->weight + base, m->weight, words * sizeof(uint64_t));
-        memcpy(p->diff + base, m->diff, words * sizeof(uint64_t));
-        memcpy(p->dist + dbase, m->dist,
-               (size_t)p->clusters * sizeof(uint64_t));
-    }
-    *id = (uint32_t)p->n;
-    p->n++;
-    return 0;
-}
-
-int lit_state_pool_restore(const lit_state_pool *p, uint32_t id,
-                           lit_machine *m)
-{
-    size_t words;
-    size_t base;
-    size_t dbase;
-
-    if (!p || !m || !m->V || !m->src || !m->gain || !m->weight ||
-        !m->dist || !m->diff || p->words == 0 || id >= p->n) {
-        return -1;
-    }
-    if (m->n != p->slots || m->k != p->clusters ||
-        m->bits != p->bits ||
-        (uint64_t)m->n * m->k != p->words) {
-        return -1;
-    }
-    words = p->words;
-    base = (size_t)id * words;
-    dbase = (size_t)id * p->clusters;
-    memcpy(m->V, p->v + base, words * sizeof(uint64_t));
-    memcpy(m->src, p->src + base, words * sizeof(uint32_t));
-    memcpy(m->gain, p->gain + base, words * sizeof(uint64_t));
-    memcpy(m->weight, p->weight + base, words * sizeof(uint64_t));
-    memcpy(m->diff, p->diff + base, words * sizeof(uint64_t));
-    memcpy(m->dist, p->dist + dbase,
-           (size_t)p->clusters * sizeof(uint64_t));
-    m->pending = 0;
-    m->flat_dirty = 1;
-    return 0;
-}
-
-const uint64_t *lit_state_pool_get(const lit_state_pool *p, uint32_t id)
-{
-    if (!p || p->words == 0 || id >= p->n) {
-        return NULL;
-    }
-    return p->v + (size_t)id * p->words;
-}
-
-void lit_state_pool_free(lit_state_pool *p)
-{
-    if (!p) {
-        return;
-    }
-    free(p->v);
-    free(p->src);
-    free(p->gain);
-    free(p->weight);
-    free(p->dist);
-    free(p->diff);
-    memset(p, 0, sizeof(*p));
-}
 
 int lit_do_apply(lit_machine *m, const lit_do *d)
 {
@@ -191,6 +35,40 @@ int lit_do_apply(lit_machine *m, const lit_do *d)
     default:
         return -1;
     }
+}
+
+int lit_do_restore(const lit_donode *node, lit_machine *m)
+{
+    const lit_donode *nd;
+    lit_do *ops;
+    size_t depth = 0;
+    size_t i;
+
+    if (!node || !m) {
+        return -1;
+    }
+    for (nd = node; nd->parent; nd = nd->parent) {
+        depth++;
+    }
+    if (depth == 0) {
+        return 0;
+    }
+    ops = malloc(depth * sizeof(*ops));
+    if (!ops) {
+        return -1;
+    }
+    depth = 0;
+    for (nd = node; nd->parent; nd = nd->parent) {
+        ops[depth++] = nd->op;
+    }
+    for (i = depth; i > 0; i--) {
+        if (lit_do_apply(m, &ops[i - 1]) != 0) {
+            free(ops);
+            return -1;
+        }
+    }
+    free(ops);
+    return 0;
 }
 
 /* ---------------------------------------------------------------- */
@@ -243,16 +121,43 @@ void lit_do_arena_free(lit_do_arena *a)
 }
 
 /* ---------------------------------------------------------------- */
-/* A* open list: binary min-heap on f = g + h                        */
+/* A* open list: binary min-heap on f = g + h with the explosion     */
+/* heuristic                                                         */
 /* ---------------------------------------------------------------- */
+
+/* The operator's heuristic, and the only heuristic: an exploding step
+ * penalty h(g) = e^g - 1.  The heap ranks by f = g + h compared in the
+ * negative-log domain: -log(1/(1+f)) = log1p(f) = log(e^g + g) =
+ * g + log1p(g * e^-g).  log is monotone, so the order is exactly the
+ * explosion's order, but the key never overflows: for large g it is g
+ * itself, and e^g is never computed.  h is carried for the host,
+ * clamped at DBL_MAX past the double exponent ceiling. */
+static double astar_key(double g)
+{
+    if (g <= 0.0) {
+        return 0.0;
+    }
+    return g + log1p(g * exp(-g));
+}
+
+static double astar_h(double g)
+{
+    if (g <= 0.0) {
+        return 0.0;
+    }
+    if (g > 709.0) {
+        return DBL_MAX;
+    }
+    return expm1(g);
+}
 
 static int astar_less(const lit_astar_entry *a, const lit_astar_entry *b)
 {
     if (a->f != b->f) {
         return a->f < b->f;
     }
-    if (a->h != b->h) {
-        return a->h < b->h;
+    if (a->g != b->g) {
+        return a->g < b->g;
     }
     return a->seq < b->seq;
 }
@@ -306,7 +211,7 @@ void lit_astar_init(lit_astar *a)
     memset(a, 0, sizeof(*a));
 }
 
-int lit_astar_push(lit_astar *a, uint32_t node, double g, double h)
+int lit_astar_push(lit_astar *a, uint32_t node, double g)
 {
     lit_astar_entry e;
 
@@ -315,9 +220,9 @@ int lit_astar_push(lit_astar *a, uint32_t node, double g, double h)
     }
     e.node = node;
     e.g = g;
-    e.h = h;
-    e.f = g + h;
-    if (e.f != e.f) {          /* NaN: g + h was undefined */
+    e.h = astar_h(g);
+    e.f = astar_key(g);
+    if (e.f != e.f) {          /* NaN: the step count was undefined */
         return -1;
     }
     e.seq = a->seq++;
@@ -436,10 +341,10 @@ static int tree_alloc(vanilla_tree *t, uint32_t n, uint32_t words,
         return -1;
     }
     if (nsz > SIZE_MAX / sizeof(uint32_t) ||
-        nsz > SIZE_MAX / wsz / sizeof(uint32_t) ||
-        nsz > SIZE_MAX / wsz / sizeof(uint64_t) ||
-        ksz > SIZE_MAX / sizeof(uint64_t) ||
-        nsz > SIZE_MAX / ksz / sizeof(uint64_t)) {
+        nsz > SIZE_MAX / sizeof(uint64_t) ||
+        wsz > SIZE_MAX / sizeof(uint32_t) ||
+        wsz > SIZE_MAX / sizeof(uint64_t) ||
+        ksz > SIZE_MAX / sizeof(uint64_t)) {
         return -1;
     }
     memset(t, 0, sizeof(*t));
@@ -456,33 +361,49 @@ static int tree_alloc(vanilla_tree *t, uint32_t n, uint32_t words,
     t->weight = malloc(nsz * sizeof(uint64_t));
     t->value = malloc(nsz * sizeof(uint64_t));
     t->depth = malloc(nsz * sizeof(uint32_t));
-    t->state_id = malloc(nsz * sizeof(uint32_t));
-    t->state = malloc(nsz * wsz * sizeof(uint64_t));
-    t->state_src = malloc(nsz * wsz * sizeof(uint32_t));
-    t->state_gain = malloc(nsz * wsz * sizeof(uint64_t));
-    t->state_weight = malloc(nsz * wsz * sizeof(uint64_t));
-    t->state_dist = malloc(nsz * ksz * sizeof(uint64_t));
-    t->state_diff = malloc(nsz * wsz * sizeof(uint64_t));
+    t->root_v = malloc(wsz * sizeof(uint64_t));
+    t->root_src = malloc(wsz * sizeof(uint32_t));
+    t->root_gain = malloc(wsz * sizeof(uint64_t));
+    t->root_weight = malloc(wsz * sizeof(uint64_t));
+    t->root_dist = malloc(ksz * sizeof(uint64_t));
+    t->root_diff = malloc(wsz * sizeof(uint64_t));
     if (!t->parent || !t->kind || !t->slot || !t->do_src ||
         !t->gain || !t->weight || !t->value || !t->depth ||
-        !t->state_id || !t->state || !t->state_src ||
-        !t->state_gain || !t->state_weight || !t->state_dist ||
-        !t->state_diff) {
+        !t->root_v || !t->root_src || !t->root_gain ||
+        !t->root_weight || !t->root_dist || !t->root_diff) {
         vanilla_tree_free(t);
         return -1;
     }
     return 0;
 }
 
+static int tree_valid(const vanilla_tree *t)
+{
+    if (!t || t->n == 0 || t->words == 0 || t->slots == 0 ||
+        t->clusters == 0 || t->bits < 1 || t->bits > 64 ||
+        (uint64_t)t->slots * t->clusters != t->words) {
+        return 0;
+    }
+    return t->parent && t->kind && t->slot && t->do_src &&
+           t->gain && t->weight && t->value && t->depth &&
+           t->root_v && t->root_src && t->root_gain &&
+           t->root_weight && t->root_dist && t->root_diff;
+}
+
 int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
-                         const lit_state_pool *p)
+                         const lit_machine *root)
 {
     size_t n;
     size_t words;
     size_t clusters;
 
-    if (!t || !a || !p || p->words == 0 || p->clusters == 0 ||
-        (uint64_t)p->slots * p->clusters != p->words) {
+    if (!t || !a || !root || !root->V || !root->src || !root->gain ||
+        !root->weight || !root->dist || !root->diff || root->n == 0 ||
+        root->k == 0 || root->bits < 1 || root->bits > 64 ||
+        root->pending) {
+        return -1;
+    }
+    if ((uint64_t)root->n * root->k > UINT32_MAX) {
         return -1;
     }
     n = a->used;
@@ -490,16 +411,22 @@ int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
         return -1;
     }
     memset(t, 0, sizeof(*t));
-    if (tree_alloc(t, (uint32_t)n, p->words, p->slots, p->clusters,
-                   p->bits) != 0) {
+    if (tree_alloc(t, (uint32_t)n,
+                   (uint32_t)((uint64_t)root->n * root->k),
+                   root->n, root->k, root->bits) != 0) {
         return -1;
     }
     words = t->words;
     clusters = t->clusters;
+    memcpy(t->root_v, root->V, words * sizeof(uint64_t));
+    memcpy(t->root_src, root->src, words * sizeof(uint32_t));
+    memcpy(t->root_gain, root->gain, words * sizeof(uint64_t));
+    memcpy(t->root_weight, root->weight, words * sizeof(uint64_t));
+    memcpy(t->root_diff, root->diff, words * sizeof(uint64_t));
+    memcpy(t->root_dist, root->dist, clusters * sizeof(uint64_t));
     for (size_t i = 0; i < n; i++) {
         const lit_donode *node =
             &a->chunk[i / LIT_DO_CHUNK][i % LIT_DO_CHUNK];
-        uint32_t sid = node->state_id;
 
         t->parent[i] = UINT32_MAX;
         if (node->parent &&
@@ -511,10 +438,6 @@ int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
             vanilla_tree_free(t);
             return -1;
         }
-        if (sid >= p->n) {
-            vanilla_tree_free(t);
-            return -1;
-        }
         t->kind[i] = (uint32_t)node->op.kind;
         t->slot[i] = node->op.slot;
         t->do_src[i] = node->op.src;
@@ -522,26 +445,62 @@ int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
         t->weight[i] = node->op.weight;
         t->value[i] = node->op.value;
         t->depth[i] = node->depth;
-        t->state_id[i] = sid;
-        memcpy(t->state + i * words,
-               p->v + (size_t)sid * words,
-               words * sizeof(uint64_t));
-        memcpy(t->state_src + i * words,
-               p->src + (size_t)sid * words,
-               words * sizeof(uint32_t));
-        memcpy(t->state_gain + i * words,
-               p->gain + (size_t)sid * words,
-               words * sizeof(uint64_t));
-        memcpy(t->state_weight + i * words,
-               p->weight + (size_t)sid * words,
-               words * sizeof(uint64_t));
-        memcpy(t->state_diff + i * words,
-               p->diff + (size_t)sid * words,
-               words * sizeof(uint64_t));
-        memcpy(t->state_dist + i * clusters,
-               p->dist + (size_t)sid * clusters,
-               clusters * sizeof(uint64_t));
     }
+    return 0;
+}
+
+int vanilla_tree_restore(const vanilla_tree *t, uint32_t i,
+                         lit_machine *m)
+{
+    uint32_t *chain;
+    size_t depth = 0;
+    uint32_t cur;
+
+    if (!t || !m || !tree_valid(t) || i >= t->n || !m->V || !m->src ||
+        !m->gain || !m->weight || !m->dist || !m->diff ||
+        m->n != t->slots || m->k != t->clusters || m->bits != t->bits ||
+        m->pending) {
+        return -1;
+    }
+    memcpy(m->V, t->root_v, (size_t)t->words * sizeof(uint64_t));
+    memcpy(m->src, t->root_src, (size_t)t->words * sizeof(uint32_t));
+    memcpy(m->gain, t->root_gain, (size_t)t->words * sizeof(uint64_t));
+    memcpy(m->weight, t->root_weight, (size_t)t->words * sizeof(uint64_t));
+    memcpy(m->diff, t->root_diff, (size_t)t->words * sizeof(uint64_t));
+    memcpy(m->dist, t->root_dist,
+           (size_t)t->clusters * sizeof(uint64_t));
+    m->pending = 0;
+    m->flat_dirty = 1;
+    for (cur = i; cur != UINT32_MAX; cur = t->parent[cur]) {
+        depth++;
+    }
+    if (depth <= 1) {
+        return 0;           /* the root: nothing to replay */
+    }
+    chain = malloc((depth - 1) * sizeof(*chain));
+    if (!chain) {
+        return -1;
+    }
+    depth = 0;
+    for (cur = i; t->parent[cur] != UINT32_MAX; cur = t->parent[cur]) {
+        chain[depth++] = cur;
+    }
+    while (depth > 0) {
+        lit_do d;
+        uint32_t at = chain[--depth];
+
+        d.kind = (lit_do_kind)t->kind[at];
+        d.slot = t->slot[at];
+        d.src = t->do_src[at];
+        d.gain = t->gain[at];
+        d.weight = t->weight[at];
+        d.value = t->value[at];
+        if (lit_do_apply(m, &d) != 0) {
+            free(chain);
+            return -1;
+        }
+    }
+    free(chain);
     return 0;
 }
 
@@ -558,39 +517,22 @@ void vanilla_tree_free(vanilla_tree *t)
     free(t->weight);
     free(t->value);
     free(t->depth);
-    free(t->state_id);
-    free(t->state);
-    free(t->state_src);
-    free(t->state_gain);
-    free(t->state_weight);
-    free(t->state_dist);
-    free(t->state_diff);
+    free(t->root_v);
+    free(t->root_src);
+    free(t->root_gain);
+    free(t->root_weight);
+    free(t->root_dist);
+    free(t->root_diff);
     memset(t, 0, sizeof(*t));
 }
 
-static int tree_valid(const vanilla_tree *t)
-{
-    if (!t || t->n == 0 || t->words == 0 || t->slots == 0 ||
-        t->clusters == 0 || t->bits < 1 || t->bits > 64 ||
-        (uint64_t)t->slots * t->clusters != t->words) {
-        return 0;
-    }
-    return t->parent && t->kind && t->slot && t->do_src &&
-           t->gain && t->weight && t->value && t->depth &&
-           t->state_id && t->state && t->state_src &&
-           t->state_gain && t->state_weight && t->state_dist &&
-           t->state_diff;
-}
-
-#define VANILLA_TREE_MAGIC 0x4c495433u /* LIT3 */
+#define VANILLA_TREE_MAGIC 0x4c495434u /* LIT4: no per-node states */
 
 int vanilla_tree_save(const vanilla_tree *t, const char *path)
 {
     FILE *f;
     uint32_t magic = VANILLA_TREE_MAGIC;
     uint32_t n, words, slots, clusters, bits;
-    size_t count;
-    size_t dcount;
     int bad = 0;
 
     if (!tree_valid(t) || !path) {
@@ -605,8 +547,6 @@ int vanilla_tree_save(const vanilla_tree *t, const char *path)
     slots = t->slots;
     clusters = t->clusters;
     bits = t->bits;
-    count = (size_t)n * words;
-    dcount = (size_t)n * clusters;
     if (fwrite(&magic, sizeof(magic), 1, f) != 1 ||
         fwrite(&n, sizeof(n), 1, f) != 1 ||
         fwrite(&words, sizeof(words), 1, f) != 1 ||
@@ -621,13 +561,12 @@ int vanilla_tree_save(const vanilla_tree *t, const char *path)
         fwrite(t->weight, sizeof(uint64_t), n, f) != n ||
         fwrite(t->value, sizeof(uint64_t), n, f) != n ||
         fwrite(t->depth, sizeof(uint32_t), n, f) != n ||
-        fwrite(t->state_id, sizeof(uint32_t), n, f) != n ||
-        fwrite(t->state, sizeof(uint64_t), count, f) != count ||
-        fwrite(t->state_src, sizeof(uint32_t), count, f) != count ||
-        fwrite(t->state_gain, sizeof(uint64_t), count, f) != count ||
-        fwrite(t->state_weight, sizeof(uint64_t), count, f) != count ||
-        fwrite(t->state_diff, sizeof(uint64_t), count, f) != count ||
-        fwrite(t->state_dist, sizeof(uint64_t), dcount, f) != dcount) {
+        fwrite(t->root_v, sizeof(uint64_t), words, f) != words ||
+        fwrite(t->root_src, sizeof(uint32_t), words, f) != words ||
+        fwrite(t->root_gain, sizeof(uint64_t), words, f) != words ||
+        fwrite(t->root_weight, sizeof(uint64_t), words, f) != words ||
+        fwrite(t->root_diff, sizeof(uint64_t), words, f) != words ||
+        fwrite(t->root_dist, sizeof(uint64_t), clusters, f) != clusters) {
         bad = 1;
     }
     if (fclose(f) != 0) {
@@ -641,8 +580,6 @@ int vanilla_tree_load(vanilla_tree *t, const char *path)
     FILE *f;
     uint32_t magic;
     uint32_t n, words, slots, clusters, bits;
-    size_t count;
-    size_t dcount;
     int bad = 0;
 
     if (!t || !path) {
@@ -667,8 +604,6 @@ int vanilla_tree_load(vanilla_tree *t, const char *path)
         fclose(f);
         return -1;
     }
-    count = (size_t)n * words;
-    dcount = (size_t)n * clusters;
     if (fread(t->parent, sizeof(uint32_t), n, f) != n ||
         fread(t->kind, sizeof(uint32_t), n, f) != n ||
         fread(t->slot, sizeof(uint32_t), n, f) != n ||
@@ -677,13 +612,12 @@ int vanilla_tree_load(vanilla_tree *t, const char *path)
         fread(t->weight, sizeof(uint64_t), n, f) != n ||
         fread(t->value, sizeof(uint64_t), n, f) != n ||
         fread(t->depth, sizeof(uint32_t), n, f) != n ||
-        fread(t->state_id, sizeof(uint32_t), n, f) != n ||
-        fread(t->state, sizeof(uint64_t), count, f) != count ||
-        fread(t->state_src, sizeof(uint32_t), count, f) != count ||
-        fread(t->state_gain, sizeof(uint64_t), count, f) != count ||
-        fread(t->state_weight, sizeof(uint64_t), count, f) != count ||
-        fread(t->state_diff, sizeof(uint64_t), count, f) != count ||
-        fread(t->state_dist, sizeof(uint64_t), dcount, f) != dcount) {
+        fread(t->root_v, sizeof(uint64_t), words, f) != words ||
+        fread(t->root_src, sizeof(uint32_t), words, f) != words ||
+        fread(t->root_gain, sizeof(uint64_t), words, f) != words ||
+        fread(t->root_weight, sizeof(uint64_t), words, f) != words ||
+        fread(t->root_diff, sizeof(uint64_t), words, f) != words ||
+        fread(t->root_dist, sizeof(uint64_t), clusters, f) != clusters) {
         bad = 1;
     }
     if (fclose(f) != 0) {
@@ -729,8 +663,6 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
                          const char *name)
 {
     FILE *f;
-    size_t count;
-    size_t dcount;
     int bad;
 
     if (!tree_valid(t) || !path || !name) {
@@ -740,8 +672,6 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
     if (!f) {
         return -1;
     }
-    count = (size_t)t->n * t->words;
-    dcount = (size_t)t->n * t->clusters;
     fprintf(f, "/* generated by the Vanilla operator: DO tree C array */\n");
     fprintf(f, "#include <stdint.h>\n\n");
     fprintf(f, "#define %s_N %u\n", name, t->n);
@@ -757,13 +687,12 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
     put_u64(f, name, "weight", t->weight, t->n);
     put_u64(f, name, "value", t->value, t->n);
     put_u32(f, name, "depth", t->depth, t->n);
-    put_u32(f, name, "state_id", t->state_id, t->n);
-    put_u64(f, name, "state", t->state, count);
-    put_u32(f, name, "state_src", t->state_src, count);
-    put_u64(f, name, "state_gain", t->state_gain, count);
-    put_u64(f, name, "state_weight", t->state_weight, count);
-    put_u64(f, name, "state_diff", t->state_diff, count);
-    put_u64(f, name, "state_dist", t->state_dist, dcount);
+    put_u64(f, name, "root_v", t->root_v, t->words);
+    put_u32(f, name, "root_src", t->root_src, t->words);
+    put_u64(f, name, "root_gain", t->root_gain, t->words);
+    put_u64(f, name, "root_weight", t->root_weight, t->words);
+    put_u64(f, name, "root_diff", t->root_diff, t->words);
+    put_u64(f, name, "root_dist", t->root_dist, t->clusters);
     bad = ferror(f);
     if (fclose(f) != 0) {
         bad = 1;
@@ -773,7 +702,10 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
 
 /* ---------------------------------------------------------------- */
 /* Generic A* program-search driver.  The operator owns the open     */
-/* list, the path nodes, and the seen set; the host owns the game.   */
+/* list (f = g + h on the explosion heuristic), the path nodes, and  */
+/* the seen set; the host owns the game.  Nothing else is trusted:   */
+/* every counterfactual branch is expanded, and a bounded world is   */
+/* popped to exhaustion.                                             */
 /* ---------------------------------------------------------------- */
 
 typedef struct {
@@ -991,21 +923,18 @@ struct lit_search {
     lit_key *kbuf;
     int *gbuf;
     int *dbuf;
-    double *hbuf;
     uint64_t *cgbuf;
     size_t rescap;
+    lit_node_view *views;
+    size_t views_cap;
+    size_t views_n;      /* views[0..views_n) are valid, nodes are append-only */
     uint32_t anchor;
     int anchor_valid;
 };
 
-lit_search *lit_search_new(const lit_host *host)
+static lit_search *search_alloc(const lit_host *host)
 {
     lit_search *s;
-    lit_key root_key = {0, 0};
-    int root_goal = 0;
-    int root_dead = 0;
-    lit_snode root;
-    uint32_t root_idx;
 
     if (!host || !host->root || !host->actions ||
         (!host->eval && !host->expand)) {
@@ -1019,6 +948,22 @@ lit_search *lit_search_new(const lit_host *host)
     lit_astar_init(&s->open);
     s->anchor = UINT32_MAX;
     s->anchor_valid = 0;
+    return s;
+}
+
+lit_search *lit_search_new(const lit_host *host)
+{
+    lit_search *s;
+    lit_key root_key = {0, 0};
+    int root_goal = 0;
+    int root_dead = 0;
+    lit_snode root;
+    uint32_t root_idx;
+
+    s = search_alloc(host);
+    if (!s) {
+        return NULL;
+    }
     if (host->root(host->ctx, &root_key, &root_goal,
                    &root_dead) != 0) {
         lit_search_free(s);
@@ -1029,18 +974,206 @@ lit_search *lit_search_new(const lit_host *host)
     root.key = root_key;
     root.goal = (uint8_t)(root_goal != 0);
     root.dead = (uint8_t)(root_dead != 0);
-    {
-        double root_h = host->h ? host->h(host->ctx, root_goal, 0)
-                                : -1.0;
-
-        if (sarena_add(&s->nodes, &root, &root_idx) != 0 ||
-            ktab_insert(&s->seen, root_key, root_idx) != 1 ||
-            lit_astar_push(&s->open, root_idx, 0.0, root_h) != 0) {
-            lit_search_free(s);
-            return NULL;
-        }
+    if (sarena_add(&s->nodes, &root, &root_idx) != 0 ||
+        ktab_insert(&s->seen, root_key, root_idx) != 1 ||
+        lit_astar_push(&s->open, root_idx, 0.0) != 0) {
+        lit_search_free(s);
+        return NULL;
     }
     return s;
+}
+
+/* Extend the read-only node views by the delta [views_n, nodes.n).  Nodes
+ * are append-only, so an index always means the same node and the host
+ * only has to look at the new tail. */
+static int views_ensure(lit_search *s)
+{
+    size_t n = s->nodes.n;
+    size_t i;
+
+    if (s->views_cap < n) {
+        lit_node_view *v = realloc(s->views, n * sizeof(*v));
+
+        if (!v) {
+            return -1;
+        }
+        s->views = v;
+        s->views_cap = n;
+    }
+    for (i = s->views_n; i < n; i++) {
+        const lit_snode *nd = &s->nodes.v[i];
+
+        s->views[i].parent = nd->parent;
+        s->views[i].depth = nd->depth;
+        s->views[i].g = nd->g;
+        s->views[i].key = nd->key;
+        s->views[i].goal = nd->goal;
+        s->views[i].dead = nd->dead;
+    }
+    s->views_n = n;
+    return 0;
+}
+
+/* Host-chosen interventions: the operator exposes the whole tree and the
+ * host picks any node to expand next (jump/backtrack).  No open list and
+ * no seen set: every intervention creates a new branch. */
+static int search_choose(lit_search *s, const lit_search_opts *opts,
+                         lit_path *out)
+{
+    uint64_t pops = 0;
+    uint64_t max_nodes = opts ? opts->max_nodes : 0;
+    int rc = LIT_SEARCH_ERROR;
+
+    if (!s->host.expand) {
+        return -1;
+    }
+    for (;;) {
+        uint32_t idx;
+        lit_snode parent;
+        const lit_action *acts = NULL;
+        size_t nact = 0;
+        size_t plen;
+        size_t i;
+
+        if (max_nodes && pops >= max_nodes) {
+            rc = LIT_SEARCH_BUDGET;
+            break;
+        }
+        if (views_ensure(s) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (s->host.choose(s->host.ctx, s->views, s->nodes.n, &idx) != 0 ||
+            idx >= s->nodes.n) {
+            rc = LIT_SEARCH_EMPTY;
+            break;
+        }
+        parent = s->nodes.v[idx];
+        pops++;
+        plen = parent.depth;
+        if (plen > s->pathcap) {
+            lit_action *p;
+
+            if (plen > SIZE_MAX / sizeof(*p)) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            p = realloc(s->pathbuf, plen * sizeof(*p));
+            if (!p) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->pathbuf = p;
+            s->pathcap = plen;
+        }
+        if (build_path(&s->nodes, idx, s->pathbuf, s->pathcap,
+                       &plen) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (s->host.actions(s->host.ctx, s->pathbuf, plen, &acts,
+                            &nact) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (nact != 0 && !acts) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (nact > s->actcap) {
+            lit_action *p;
+
+            if (nact > SIZE_MAX / sizeof(*p)) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            p = realloc(s->actbuf, nact * sizeof(*p));
+            if (!p) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->actbuf = p;
+            s->actcap = nact;
+        }
+        if (nact != 0) {
+            memcpy(s->actbuf, acts, nact * sizeof(*s->actbuf));
+        }
+        if (nact > s->rescap) {
+            lit_key *nk = realloc(s->kbuf, nact * sizeof(*nk));
+            int *ng;
+            int *nd;
+            uint64_t *ncg;
+
+            if (!nk) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->kbuf = nk;
+            ng = realloc(s->gbuf, nact * sizeof(*ng));
+            if (!ng) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->gbuf = ng;
+            nd = realloc(s->dbuf, nact * sizeof(*nd));
+            if (!nd) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->dbuf = nd;
+            ncg = realloc(s->cgbuf, nact * sizeof(*ncg));
+            if (!ncg) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->cgbuf = ncg;
+            s->rescap = nact;
+        }
+        for (i = 0; i < nact; i++) {
+            uint64_t cost = s->actbuf[i].cost ? s->actbuf[i].cost : 1;
+
+            s->cgbuf[i] = (UINT64_MAX - parent.g < cost)
+                ? UINT64_MAX : parent.g + cost;
+        }
+        if (s->host.expand(s->host.ctx, s->pathbuf, plen,
+                           s->actbuf, s->cgbuf, nact,
+                           s->kbuf, s->gbuf, s->dbuf) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        for (i = 0; i < nact; i++) {
+            lit_snode child;
+            uint32_t cidx;
+
+            if (s->cgbuf[i] == UINT64_MAX) {
+                continue;
+            }
+            memset(&child, 0, sizeof(child));
+            child.parent = idx;
+            child.act = s->actbuf[i];
+            child.key = s->kbuf[i];
+            child.g = s->cgbuf[i];
+            child.depth = parent.depth + 1;
+            child.goal = (uint8_t)(s->gbuf[i] != 0);
+            child.dead = (uint8_t)(s->dbuf[i] != 0);
+            if (sarena_add(&s->nodes, &child, &cidx) != 0) {
+                rc = LIT_SEARCH_ERROR;
+                goto done;
+            }
+        }
+        if (s->host.event) {
+            s->host.event(s->host.ctx, s->pathbuf, plen, pops,
+                          s->nodes.n, 0, parent.g, 0.0, parent.goal);
+        }
+    }
+done:
+    out->acts = NULL;
+    out->n = 0;
+    out->pops = pops;
+    if (s->nodes.n != 0) {
+        out->nodes = s->nodes.n;
+    }
+    return rc == LIT_SEARCH_ERROR ? -1 : rc;
 }
 
 static int search_continue(lit_search *s, const lit_search_opts *opts,
@@ -1051,6 +1184,10 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
     uint64_t max_nodes = opts ? opts->max_nodes : 0;
     uint64_t base_g = 0;
     int rc = LIT_SEARCH_ERROR;
+
+    if (s->host.choose) {
+        return search_choose(s, opts, out);
+    }
 
     if (s->anchor_valid) {
         lit_astar_clear(&s->open);
@@ -1064,11 +1201,8 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
             return -1;
         }
         {
-            double anchor_h = s->host.h
-                ? s->host.h(s->host.ctx, 0, base_g) : -1.0;
-
             if (lit_astar_push(&s->open, s->anchor,
-                               (double)base_g, anchor_h) != 0) {
+                               (double)base_g) != 0) {
                 return -1;
             }
         }
@@ -1130,7 +1264,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
             rc = LIT_SEARCH_ERROR;
             break;
         }
-        if (s->host.actions(s->host.ctx, &parent.key, &acts,
+        if (s->host.actions(s->host.ctx, s->pathbuf, plen, &acts,
                             &nact) != 0) {
             rc = LIT_SEARCH_ERROR;
             break;
@@ -1162,7 +1296,6 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 lit_key *nk = realloc(s->kbuf, nact * sizeof(*nk));
                 int *ng;
                 int *nd;
-                double *nh;
                 uint64_t *ncg;
 
                 if (!nk) {
@@ -1182,12 +1315,6 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                     break;
                 }
                 s->dbuf = nd;
-                nh = realloc(s->hbuf, nact * sizeof(*nh));
-                if (!nh) {
-                    rc = LIT_SEARCH_ERROR;
-                    break;
-                }
-                s->hbuf = nh;
                 ncg = realloc(s->cgbuf, nact * sizeof(*ncg));
                 if (!ncg) {
                     rc = LIT_SEARCH_ERROR;
@@ -1205,8 +1332,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
             }
             if (s->host.expand(s->host.ctx, s->pathbuf, plen,
                                s->actbuf, s->cgbuf, nact,
-                               s->kbuf, s->gbuf, s->dbuf,
-                               s->hbuf) != 0) {
+                               s->kbuf, s->gbuf, s->dbuf) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 break;
             }
@@ -1216,7 +1342,6 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 lit_key ck;
                 int goal;
                 int dead;
-                double h;
                 int fresh;
                 lit_snode child;
                 uint32_t idx;
@@ -1230,12 +1355,8 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 ck = s->kbuf[i];
                 goal = s->gbuf[i];
                 dead = s->dbuf[i];
-                h = s->hbuf[i];
                 if (dead) {
                     continue;
-                }
-                if (h != h) {
-                    h = 0.0;
                 }
                 fresh = ktab_insert(&s->seen, ck,
                                     (uint32_t)s->nodes.n);
@@ -1255,7 +1376,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 child.goal = (uint8_t)(goal != 0);
                 if (sarena_add(&s->nodes, &child, &idx) != 0 ||
                     lit_astar_push(&s->open, idx,
-                                   (double)child_g, h) != 0) {
+                                   (double)child_g) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1268,7 +1389,6 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 lit_key ck = {0, 0};
                 int goal = 0;
                 int dead = 0;
-                double h = 0.0;
                 int fresh;
                 lit_snode child;
                 uint32_t idx;
@@ -1281,14 +1401,11 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                     continue;
                 }
                 if (s->host.eval(s->host.ctx, s->pathbuf, plen, &act,
-                                 child_g, &ck, &goal, &dead, &h) != 0) {
+                                 child_g, &ck, &goal, &dead) != 0) {
                     continue;
                 }
                 if (dead) {
                     continue;
-                }
-                if (h != h) {
-                    h = 0.0;
                 }
                 fresh = ktab_insert(&s->seen, ck,
                                     (uint32_t)s->nodes.n);
@@ -1308,7 +1425,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 child.goal = (uint8_t)(goal != 0);
                 if (sarena_add(&s->nodes, &child, &idx) != 0 ||
                     lit_astar_push(&s->open, idx,
-                                   (double)child_g, h) != 0) {
+                                   (double)child_g) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1375,8 +1492,8 @@ void lit_search_free(lit_search *s)
     free(s->kbuf);
     free(s->gbuf);
     free(s->dbuf);
-    free(s->hbuf);
     free(s->cgbuf);
+    free(s->views);
     lit_ktab_free(&s->seen);
     sarena_free(&s->nodes);
     lit_astar_free(&s->open);
@@ -1393,4 +1510,1106 @@ void lit_path_free(lit_path *p)
     p->n = 0;
     p->pops = 0;
     p->nodes = 0;
+}
+
+/* ---------------------------------------------------------------- */
+/* Search-tree persistence: JSON and safetensors                     */
+/* ---------------------------------------------------------------- */
+
+/* Every number in the two formats is a non-negative integer, so the
+ * minimal JSON reader below carries numbers as u64 and never loses a
+ * 64-bit key.  Standard short escapes are handled; \u is rejected. */
+
+typedef enum {
+    JV_NUM,
+    JV_STR,
+    JV_ARR,
+    JV_OBJ
+} jv_type;
+
+typedef struct jv {
+    jv_type type;
+    uint64_t num;       /* JV_NUM */
+    char *str;          /* JV_STR */
+    char *key;          /* object member name */
+    struct jv *child;   /* first array element / object member */
+    struct jv *next;    /* sibling */
+    struct jv *alloc;   /* allocation list */
+} jv;
+
+typedef struct {
+    jv *arena;
+} jv_parser;
+
+static jv *jv_new(jv_parser *jp, jv_type type)
+{
+    jv *v = calloc(1, sizeof(*v));
+
+    if (!v) {
+        return NULL;
+    }
+    v->type = type;
+    v->alloc = jp->arena;
+    jp->arena = v;
+    return v;
+}
+
+static void jv_free(jv_parser *jp)
+{
+    jv *v = jp->arena;
+
+    while (v) {
+        jv *next = v->alloc;
+
+        free(v->str);
+        free(v->key);
+        free(v);
+        v = next;
+    }
+    jp->arena = NULL;
+}
+
+static void jv_ws(const char **pp, const char *end)
+{
+    const char *p = *pp;
+
+    while (p < end && (*p == ' ' || *p == '\t' ||
+                       *p == '\n' || *p == '\r')) {
+        p++;
+    }
+    *pp = p;
+}
+
+static char *jv_str(const char **pp, const char *end)
+{
+    const char *p = *pp;
+    const char *q;
+    char *s;
+    char *d;
+
+    if (p >= end || *p != '"') {
+        return NULL;
+    }
+    p++;
+    for (q = p; q < end; q++) {
+        if (*q == '"') {
+            break;
+        }
+        if (*q == '\\') {
+            if (q + 1 >= end || q[1] == 'u') {
+                return NULL;
+            }
+            q++;
+        }
+    }
+    if (q >= end) {
+        return NULL;
+    }
+    s = malloc((size_t)(q - p) + 1);
+    if (!s) {
+        return NULL;
+    }
+    d = s;
+    while (p < q) {
+        char c = *p++;
+
+        if (c == '\\') {
+            c = *p++;
+            switch (c) {
+            case '"':
+            case '\\':
+            case '/':
+                break;
+            case 'b':
+                c = '\b';
+                break;
+            case 'f':
+                c = '\f';
+                break;
+            case 'n':
+                c = '\n';
+                break;
+            case 'r':
+                c = '\r';
+                break;
+            case 't':
+                c = '\t';
+                break;
+            default:
+                free(s);
+                return NULL;
+            }
+        }
+        *d++ = c;
+    }
+    *d = '\0';
+    *pp = q + 1;
+    return s;
+}
+
+static int jv_num(const char **pp, const char *end, uint64_t *out)
+{
+    const char *p = *pp;
+    uint64_t v = 0;
+
+    if (p >= end || *p < '0' || *p > '9') {
+        return -1;
+    }
+    while (p < end && *p >= '0' && *p <= '9') {
+        unsigned d = (unsigned)(*p - '0');
+
+        if (v > (UINT64_MAX - d) / 10) {
+            return -1;
+        }
+        v = v * 10 + d;
+        p++;
+    }
+    *pp = p;
+    *out = v;
+    return 0;
+}
+
+static jv *jv_value(jv_parser *jp, const char **pp, const char *end,
+                    int depth)
+{
+    const char *p = *pp;
+    jv *v;
+    jv *tail;
+
+    if (depth > 64) {
+        return NULL;
+    }
+    jv_ws(&p, end);
+    if (p >= end) {
+        return NULL;
+    }
+    if (*p == '{') {
+        p++;
+        v = jv_new(jp, JV_OBJ);
+        if (!v) {
+            return NULL;
+        }
+        tail = NULL;
+        jv_ws(&p, end);
+        if (p < end && *p == '}') {
+            *pp = p + 1;
+            return v;
+        }
+        for (;;) {
+            char *key;
+            jv *m;
+
+            jv_ws(&p, end);
+            key = jv_str(&p, end);
+            if (!key) {
+                return NULL;
+            }
+            jv_ws(&p, end);
+            if (p >= end || *p != ':') {
+                free(key);
+                return NULL;
+            }
+            p++;
+            m = jv_value(jp, &p, end, depth + 1);
+            if (!m) {
+                free(key);
+                return NULL;
+            }
+            m->key = key;
+            if (tail) {
+                tail->next = m;
+            } else {
+                v->child = m;
+            }
+            tail = m;
+            jv_ws(&p, end);
+            if (p < end && *p == ',') {
+                p++;
+                continue;
+            }
+            if (p < end && *p == '}') {
+                *pp = p + 1;
+                return v;
+            }
+            return NULL;
+        }
+    }
+    if (*p == '[') {
+        p++;
+        v = jv_new(jp, JV_ARR);
+        if (!v) {
+            return NULL;
+        }
+        tail = NULL;
+        jv_ws(&p, end);
+        if (p < end && *p == ']') {
+            *pp = p + 1;
+            return v;
+        }
+        for (;;) {
+            jv *e = jv_value(jp, &p, end, depth + 1);
+
+            if (!e) {
+                return NULL;
+            }
+            if (tail) {
+                tail->next = e;
+            } else {
+                v->child = e;
+            }
+            tail = e;
+            jv_ws(&p, end);
+            if (p < end && *p == ',') {
+                p++;
+                continue;
+            }
+            if (p < end && *p == ']') {
+                *pp = p + 1;
+                return v;
+            }
+            return NULL;
+        }
+    }
+    if (*p == '"') {
+        v = jv_new(jp, JV_STR);
+        if (!v) {
+            return NULL;
+        }
+        v->str = jv_str(&p, end);
+        if (!v->str) {
+            return NULL;
+        }
+        *pp = p;
+        return v;
+    }
+    {
+        uint64_t num;
+
+        if (jv_num(&p, end, &num) != 0) {
+            return NULL;
+        }
+        v = jv_new(jp, JV_NUM);
+        if (!v) {
+            return NULL;
+        }
+        v->num = num;
+        *pp = p;
+        return v;
+    }
+}
+
+static const jv *jv_get(const jv *obj, const char *key)
+{
+    const jv *m;
+
+    if (!obj || obj->type != JV_OBJ) {
+        return NULL;
+    }
+    for (m = obj->child; m; m = m->next) {
+        if (m->key && strcmp(m->key, key) == 0) {
+            return m;
+        }
+    }
+    return NULL;
+}
+
+static const jv *jv_at(const jv *arr, size_t i)
+{
+    const jv *e;
+
+    if (!arr || arr->type != JV_ARR) {
+        return NULL;
+    }
+    for (e = arr->child; e && i > 0; e = e->next) {
+        i--;
+    }
+    return e;
+}
+
+static size_t jv_len(const jv *arr)
+{
+    size_t n = 0;
+    const jv *e;
+
+    if (!arr || arr->type != JV_ARR) {
+        return 0;
+    }
+    for (e = arr->child; e; e = e->next) {
+        n++;
+    }
+    return n;
+}
+
+static int jv_obj_u32(const jv *obj, const char *key, uint32_t *out)
+{
+    const jv *v = jv_get(obj, key);
+
+    if (!v || v->type != JV_NUM || v->num > UINT32_MAX) {
+        return -1;
+    }
+    *out = (uint32_t)v->num;
+    return 0;
+}
+
+static int jv_obj_u64(const jv *obj, const char *key, uint64_t *out)
+{
+    const jv *v = jv_get(obj, key);
+
+    if (!v || v->type != JV_NUM) {
+        return -1;
+    }
+    *out = v->num;
+    return 0;
+}
+
+static int jv_arr_u64(const jv *arr, size_t i, uint64_t *out)
+{
+    const jv *e = jv_at(arr, i);
+
+    if (!e || e->type != JV_NUM) {
+        return -1;
+    }
+    *out = e->num;
+    return 0;
+}
+
+static int jv_str_is(const jv *v, const char *s)
+{
+    return v && v->type == JV_STR && v->str && strcmp(v->str, s) == 0;
+}
+
+/* Snapshot of the search tree in flat arrays, one array per field. */
+typedef struct {
+    uint32_t n;
+    uint32_t *parent;
+    uint32_t *kind;
+    uint32_t *id;
+    uint32_t *x;
+    uint32_t *y;
+    uint32_t *cost;
+    uint64_t *key_hi;
+    uint64_t *key_lo;
+    uint64_t *g;
+    uint32_t *depth;
+    uint8_t *goal;
+    uint8_t *dead;
+    uint32_t *open;
+    size_t open_n;
+    uint32_t anchor;
+    int anchor_valid;
+} lit_search_snap;
+
+static void snap_free(lit_search_snap *sn)
+{
+    free(sn->parent);
+    free(sn->kind);
+    free(sn->id);
+    free(sn->x);
+    free(sn->y);
+    free(sn->cost);
+    free(sn->key_hi);
+    free(sn->key_lo);
+    free(sn->g);
+    free(sn->depth);
+    free(sn->goal);
+    free(sn->dead);
+    free(sn->open);
+    memset(sn, 0, sizeof(*sn));
+}
+
+static int snap_alloc(lit_search_snap *sn, uint32_t n, size_t open_n)
+{
+    memset(sn, 0, sizeof(*sn));
+    if (n == 0 || (uint64_t)n > SIZE_MAX / sizeof(uint32_t) ||
+        open_n > SIZE_MAX / sizeof(uint32_t)) {
+        return -1;
+    }
+    sn->n = n;
+    sn->open_n = open_n;
+    sn->parent = malloc((size_t)n * sizeof(*sn->parent));
+    sn->kind = malloc((size_t)n * sizeof(*sn->kind));
+    sn->id = malloc((size_t)n * sizeof(*sn->id));
+    sn->x = malloc((size_t)n * sizeof(*sn->x));
+    sn->y = malloc((size_t)n * sizeof(*sn->y));
+    sn->cost = malloc((size_t)n * sizeof(*sn->cost));
+    sn->key_hi = malloc((size_t)n * sizeof(*sn->key_hi));
+    sn->key_lo = malloc((size_t)n * sizeof(*sn->key_lo));
+    sn->g = malloc((size_t)n * sizeof(*sn->g));
+    sn->depth = malloc((size_t)n * sizeof(*sn->depth));
+    sn->goal = malloc((size_t)n * sizeof(*sn->goal));
+    sn->dead = malloc((size_t)n * sizeof(*sn->dead));
+    sn->open = open_n ? malloc(open_n * sizeof(*sn->open)) : NULL;
+    if (!sn->parent || !sn->kind || !sn->id || !sn->x || !sn->y ||
+        !sn->cost || !sn->key_hi || !sn->key_lo || !sn->g ||
+        !sn->depth || !sn->goal || !sn->dead ||
+        (open_n && !sn->open)) {
+        snap_free(sn);
+        return -1;
+    }
+    return 0;
+}
+
+static int snap_from_search(const lit_search *s, lit_search_snap *sn)
+{
+    if (!s || s->nodes.n == 0 || s->nodes.n > UINT32_MAX ||
+        s->open.n > SIZE_MAX / sizeof(uint32_t)) {
+        return -1;
+    }
+    if (snap_alloc(sn, (uint32_t)s->nodes.n, s->open.n) != 0) {
+        return -1;
+    }
+    for (uint32_t i = 0; i < sn->n; i++) {
+        const lit_snode *node = &s->nodes.v[i];
+
+        sn->parent[i] = node->parent;
+        sn->kind[i] = node->act.kind;
+        sn->id[i] = node->act.id;
+        sn->x[i] = node->act.x;
+        sn->y[i] = node->act.y;
+        sn->cost[i] = node->act.cost;
+        sn->key_hi[i] = node->key.hi;
+        sn->key_lo[i] = node->key.lo;
+        sn->g[i] = node->g;
+        sn->depth[i] = node->depth;
+        sn->goal[i] = node->goal;
+        sn->dead[i] = node->dead;
+    }
+    for (size_t i = 0; i < sn->open_n; i++) {
+        uint32_t node = s->open.v[i].node;
+
+        if (node >= sn->n) {
+            snap_free(sn);
+            return -1;
+        }
+        sn->open[i] = node;
+    }
+    sn->anchor = s->anchor;
+    sn->anchor_valid = s->anchor_valid;
+    return 0;
+}
+
+static int read_whole(const char *path, char **out, size_t *outlen)
+{
+    FILE *f;
+    long sz;
+    char *buf;
+    size_t got;
+
+    f = fopen(path, "rb");
+    if (!f) {
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_END) != 0) {
+        fclose(f);
+        return -1;
+    }
+    sz = ftell(f);
+    if (sz < 0) {
+        fclose(f);
+        return -1;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) {
+        fclose(f);
+        return -1;
+    }
+    buf = malloc((size_t)sz + 1);
+    if (!buf) {
+        fclose(f);
+        return -1;
+    }
+    got = fread(buf, 1, (size_t)sz, f);
+    if (got != (size_t)sz || fclose(f) != 0) {
+        free(buf);
+        return -1;
+    }
+    buf[sz] = '\0';
+    *out = buf;
+    *outlen = (size_t)sz;
+    return 0;
+}
+
+static int json_write_snap(const lit_search_snap *sn, const char *path)
+{
+    FILE *f;
+    char *vbuf;
+    int bad = 0;
+
+    f = fopen(path, "wb");
+    if (!f) {
+        return -1;
+    }
+    vbuf = malloc(1 << 20);
+    if (vbuf) {
+        setvbuf(f, vbuf, _IOFBF, 1 << 20);
+    }
+    fprintf(f, "{\"format\":\"lit-search-tree\",\"version\":1,");
+    fprintf(f, "\"n\":%u,\"anchor\":%u,\"anchor_valid\":%d,\"nodes\":[\n",
+            (unsigned)sn->n, (unsigned)sn->anchor,
+            sn->anchor_valid ? 1 : 0);
+    for (uint32_t i = 0; i < sn->n; i++) {
+        fprintf(f, "%s{\"parent\":%u,\"kind\":%u,\"id\":%u,\"x\":%u,"
+                   "\"y\":%u,\"cost\":%u,\"key_hi\":%llu,\"key_lo\":%llu,"
+                   "\"g\":%llu,\"depth\":%u,\"goal\":%u,\"dead\":%u}",
+                i ? ",\n" : "", (unsigned)sn->parent[i],
+                (unsigned)sn->kind[i], (unsigned)sn->id[i],
+                (unsigned)sn->x[i], (unsigned)sn->y[i],
+                (unsigned)sn->cost[i],
+                (unsigned long long)sn->key_hi[i],
+                (unsigned long long)sn->key_lo[i],
+                (unsigned long long)sn->g[i], (unsigned)sn->depth[i],
+                (unsigned)sn->goal[i], (unsigned)sn->dead[i]);
+    }
+    fprintf(f, "\n],\"open\":[");
+    for (size_t i = 0; i < sn->open_n; i++) {
+        fprintf(f, "%s%u", i ? "," : "", (unsigned)sn->open[i]);
+    }
+    fprintf(f, "]}\n");
+    if (ferror(f)) {
+        bad = 1;
+    }
+    if (fclose(f) != 0) {
+        bad = 1;
+    }
+    free(vbuf);
+    return bad ? -1 : 0;
+}
+
+static int json_read_snap(const jv *root, lit_search_snap *sn)
+{
+    const jv *nodes;
+    const jv *open;
+    size_t nopen;
+    uint64_t v64;
+    uint64_t n;
+
+    if (!root || root->type != JV_OBJ ||
+        !jv_str_is(jv_get(root, "format"), "lit-search-tree") ||
+        jv_obj_u64(root, "version", &v64) != 0 || v64 != 1) {
+        return -1;
+    }
+    nodes = jv_get(root, "nodes");
+    open = jv_get(root, "open");
+    if (!nodes || nodes->type != JV_ARR) {
+        return -1;
+    }
+    n = jv_len(nodes);
+    if (n == 0 || n > UINT32_MAX ||
+        jv_obj_u64(root, "n", &v64) != 0 || v64 != n) {
+        return -1;
+    }
+    if (open && open->type != JV_ARR) {
+        return -1;
+    }
+    nopen = jv_len(open);
+    if (snap_alloc(sn, (uint32_t)n, nopen) != 0) {
+        return -1;
+    }
+    if (jv_obj_u32(root, "anchor", &sn->anchor) != 0 ||
+        jv_obj_u64(root, "anchor_valid", &v64) != 0 || v64 > 1) {
+        goto fail;
+    }
+    sn->anchor_valid = (int)v64;
+    if (sn->anchor_valid && sn->anchor >= sn->n) {
+        goto fail;
+    }
+    for (uint32_t i = 0; i < sn->n; i++) {
+        const jv *node = jv_at(nodes, i);
+        uint32_t bit;
+
+        if (!node || node->type != JV_OBJ) {
+            goto fail;
+        }
+        if (jv_obj_u32(node, "parent", &sn->parent[i]) != 0) {
+            goto fail;
+        }
+        if (sn->parent[i] != UINT32_MAX && sn->parent[i] >= sn->n) {
+            goto fail;
+        }
+        if (jv_obj_u32(node, "kind", &sn->kind[i]) != 0 ||
+            jv_obj_u32(node, "id", &sn->id[i]) != 0 ||
+            jv_obj_u32(node, "x", &sn->x[i]) != 0 ||
+            jv_obj_u32(node, "y", &sn->y[i]) != 0 ||
+            jv_obj_u32(node, "cost", &sn->cost[i]) != 0 ||
+            jv_obj_u64(node, "key_hi", &sn->key_hi[i]) != 0 ||
+            jv_obj_u64(node, "key_lo", &sn->key_lo[i]) != 0 ||
+            jv_obj_u64(node, "g", &sn->g[i]) != 0 ||
+            jv_obj_u32(node, "depth", &sn->depth[i]) != 0 ||
+            jv_obj_u32(node, "goal", &bit) != 0 || bit > 1) {
+            goto fail;
+        }
+        sn->goal[i] = (uint8_t)bit;
+        if (jv_obj_u32(node, "dead", &bit) != 0 || bit > 1) {
+            goto fail;
+        }
+        sn->dead[i] = (uint8_t)bit;
+    }
+    for (size_t i = 0; i < sn->open_n; i++) {
+        const jv *e = jv_at(open, i);
+        uint64_t idx;
+
+        if (!e || e->type != JV_NUM) {
+            goto fail;
+        }
+        idx = e->num;
+        if (idx >= sn->n) {
+            goto fail;
+        }
+        sn->open[i] = (uint32_t)idx;
+    }
+    return 0;
+fail:
+    snap_free(sn);
+    return -1;
+}
+
+typedef struct {
+    const char *name;
+    const char *dtype;
+    uint64_t count;
+    size_t esize;
+    const void *data;
+} st_tensor;
+
+static int st_append(char *buf, size_t cap, size_t *len, const char *fmt,
+                     ...)
+{
+    va_list ap;
+    int w;
+
+    va_start(ap, fmt);
+    w = vsnprintf(buf + *len, cap - *len, fmt, ap);
+    va_end(ap);
+    if (w < 0 || (size_t)w >= cap - *len) {
+        return -1;
+    }
+    *len += (size_t)w;
+    return 0;
+}
+
+static int st_write_snap(const lit_search_snap *sn, const char *path)
+{
+    st_tensor t[13];
+    size_t nt = 0;
+    char hdr[8192];
+    size_t len = 0;
+    uint64_t off = 0;
+    FILE *f;
+    int bad = 0;
+
+    t[nt++] = (st_tensor){"parent", "U32", sn->n, 4, sn->parent};
+    t[nt++] = (st_tensor){"act_kind", "U32", sn->n, 4, sn->kind};
+    t[nt++] = (st_tensor){"act_id", "U32", sn->n, 4, sn->id};
+    t[nt++] = (st_tensor){"act_x", "U32", sn->n, 4, sn->x};
+    t[nt++] = (st_tensor){"act_y", "U32", sn->n, 4, sn->y};
+    t[nt++] = (st_tensor){"act_cost", "U32", sn->n, 4, sn->cost};
+    t[nt++] = (st_tensor){"key_hi", "U64", sn->n, 8, sn->key_hi};
+    t[nt++] = (st_tensor){"key_lo", "U64", sn->n, 8, sn->key_lo};
+    t[nt++] = (st_tensor){"g", "U64", sn->n, 8, sn->g};
+    t[nt++] = (st_tensor){"depth", "U32", sn->n, 4, sn->depth};
+    t[nt++] = (st_tensor){"goal", "U8", sn->n, 1, sn->goal};
+    t[nt++] = (st_tensor){"dead", "U8", sn->n, 1, sn->dead};
+    t[nt++] = (st_tensor){"open", "U32", sn->open_n, 4, sn->open};
+
+    if (st_append(hdr, sizeof(hdr), &len, "{") != 0) {
+        return -1;
+    }
+    for (size_t i = 0; i < nt; i++) {
+        uint64_t bytes = t[i].count * t[i].esize;
+
+        if (st_append(hdr, sizeof(hdr), &len,
+                      "%s\"%s\":{\"dtype\":\"%s\",\"shape\":[%llu],"
+                      "\"data_offsets\":[%llu,%llu]}",
+                      i ? "," : "", t[i].name, t[i].dtype,
+                      (unsigned long long)t[i].count,
+                      (unsigned long long)off,
+                      (unsigned long long)(off + bytes)) != 0) {
+            return -1;
+        }
+        off += bytes;
+    }
+    if (st_append(hdr, sizeof(hdr), &len,
+                  ",\"__metadata__\":{\"format\":\"lit-search-tree\","
+                  "\"version\":\"1\",\"anchor\":\"%u\","
+                  "\"anchor_valid\":\"%d\",\"n\":\"%u\"}}",
+                  (unsigned)sn->anchor, sn->anchor_valid ? 1 : 0,
+                  (unsigned)sn->n) != 0) {
+        return -1;
+    }
+    while (len % 8 != 0) {
+        if (len + 1 >= sizeof(hdr)) {
+            return -1;
+        }
+        hdr[len++] = ' ';
+    }
+    f = fopen(path, "wb");
+    if (!f) {
+        return -1;
+    }
+    {
+        unsigned char sz[8];
+        uint64_t hlen = (uint64_t)len;
+
+        for (int i = 0; i < 8; i++) {
+            sz[i] = (unsigned char)(hlen >> (8 * i));
+        }
+        if (fwrite(sz, 1, 8, f) != 8) {
+            bad = 1;
+        }
+    }
+    if (!bad && fwrite(hdr, 1, len, f) != len) {
+        bad = 1;
+    }
+    for (size_t i = 0; i < nt && !bad; i++) {
+        if (t[i].count != 0 &&
+            fwrite(t[i].data, t[i].esize, t[i].count, f) != t[i].count) {
+            bad = 1;
+        }
+    }
+    if (fclose(f) != 0) {
+        bad = 1;
+    }
+    return bad ? -1 : 0;
+}
+
+static int st_shape1(const jv *root, const char *name, uint64_t *out)
+{
+    const jv *t = jv_get(root, name);
+    const jv *shape;
+
+    if (!t || t->type != JV_OBJ) {
+        return -1;
+    }
+    shape = jv_get(t, "shape");
+    if (!shape || shape->type != JV_ARR || jv_len(shape) != 1) {
+        return -1;
+    }
+    return jv_arr_u64(shape, 0, out);
+}
+
+static int st_tensor_get(const jv *root, const char *name,
+                         const char *dtype, uint64_t count,
+                         size_t esize, const char *data, size_t dlen,
+                         void *out)
+{
+    const jv *t = jv_get(root, name);
+    const jv *shape;
+    const jv *offs;
+    uint64_t dim;
+    uint64_t begin;
+    uint64_t end;
+
+    if (!t || t->type != JV_OBJ) {
+        return -1;
+    }
+    if (!jv_str_is(jv_get(t, "dtype"), dtype)) {
+        return -1;
+    }
+    shape = jv_get(t, "shape");
+    offs = jv_get(t, "data_offsets");
+    if (!shape || shape->type != JV_ARR || jv_len(shape) != 1 ||
+        jv_arr_u64(shape, 0, &dim) != 0 || dim != count) {
+        return -1;
+    }
+    if (!offs || offs->type != JV_ARR || jv_len(offs) != 2 ||
+        jv_arr_u64(offs, 0, &begin) != 0 ||
+        jv_arr_u64(offs, 1, &end) != 0) {
+        return -1;
+    }
+    if (end < begin || end > dlen || end - begin != count * esize) {
+        return -1;
+    }
+    if (count != 0) {
+        memcpy(out, data + begin, (size_t)(end - begin));
+    }
+    return 0;
+}
+
+static int jv_meta_u64(const jv *meta, const char *key, uint64_t *out)
+{
+    const jv *v = jv_get(meta, key);
+    char *endp;
+    unsigned long long x;
+
+    if (!v) {
+        return 1;
+    }
+    if (v->type != JV_STR || !v->str) {
+        return -1;
+    }
+    x = strtoull(v->str, &endp, 10);
+    if (endp == v->str || *endp != '\0') {
+        return -1;
+    }
+    *out = (uint64_t)x;
+    return 0;
+}
+
+static int st_read_snap(const jv *root, const char *data, size_t dlen,
+                        lit_search_snap *sn)
+{
+    const jv *meta;
+    uint64_t n;
+    uint64_t open_n;
+    uint64_t v;
+    int rc;
+
+    if (!root || root->type != JV_OBJ) {
+        return -1;
+    }
+    if (st_shape1(root, "parent", &n) != 0 || n == 0 ||
+        n > UINT32_MAX) {
+        return -1;
+    }
+    if (st_shape1(root, "open", &open_n) != 0 ||
+        open_n > (uint64_t)(SIZE_MAX / sizeof(uint32_t))) {
+        return -1;
+    }
+    if (snap_alloc(sn, (uint32_t)n, (size_t)open_n) != 0) {
+        return -1;
+    }
+    if (st_tensor_get(root, "parent", "U32", n, 4, data, dlen,
+                      sn->parent) != 0 ||
+        st_tensor_get(root, "act_kind", "U32", n, 4, data, dlen,
+                      sn->kind) != 0 ||
+        st_tensor_get(root, "act_id", "U32", n, 4, data, dlen,
+                      sn->id) != 0 ||
+        st_tensor_get(root, "act_x", "U32", n, 4, data, dlen,
+                      sn->x) != 0 ||
+        st_tensor_get(root, "act_y", "U32", n, 4, data, dlen,
+                      sn->y) != 0 ||
+        st_tensor_get(root, "act_cost", "U32", n, 4, data, dlen,
+                      sn->cost) != 0 ||
+        st_tensor_get(root, "key_hi", "U64", n, 8, data, dlen,
+                      sn->key_hi) != 0 ||
+        st_tensor_get(root, "key_lo", "U64", n, 8, data, dlen,
+                      sn->key_lo) != 0 ||
+        st_tensor_get(root, "g", "U64", n, 8, data, dlen,
+                      sn->g) != 0 ||
+        st_tensor_get(root, "depth", "U32", n, 4, data, dlen,
+                      sn->depth) != 0 ||
+        st_tensor_get(root, "goal", "U8", n, 1, data, dlen,
+                      sn->goal) != 0 ||
+        st_tensor_get(root, "dead", "U8", n, 1, data, dlen,
+                      sn->dead) != 0 ||
+        st_tensor_get(root, "open", "U32", open_n, 4, data, dlen,
+                      sn->open) != 0) {
+        goto fail;
+    }
+    sn->anchor = UINT32_MAX;
+    sn->anchor_valid = 0;
+    meta = jv_get(root, "__metadata__");
+    if (meta) {
+        rc = jv_meta_u64(meta, "anchor", &v);
+        if (rc < 0 || (rc == 0 && v > UINT32_MAX)) {
+            goto fail;
+        }
+        if (rc == 0) {
+            sn->anchor = (uint32_t)v;
+        }
+        rc = jv_meta_u64(meta, "anchor_valid", &v);
+        if (rc < 0 || (rc == 0 && v > 1)) {
+            goto fail;
+        }
+        if (rc == 0) {
+            sn->anchor_valid = (int)v;
+        }
+    }
+    if (sn->anchor_valid && sn->anchor >= sn->n) {
+        goto fail;
+    }
+    for (uint32_t i = 0; i < sn->n; i++) {
+        if (sn->parent[i] != UINT32_MAX && sn->parent[i] >= sn->n) {
+            goto fail;
+        }
+        if (sn->goal[i] > 1 || sn->dead[i] > 1) {
+            goto fail;
+        }
+    }
+    for (size_t i = 0; i < sn->open_n; i++) {
+        if (sn->open[i] >= sn->n) {
+            goto fail;
+        }
+    }
+    return 0;
+fail:
+    snap_free(sn);
+    return -1;
+}
+
+static lit_search *search_from_snap(const lit_host *host,
+                                    const lit_search_snap *sn)
+{
+    lit_search *s;
+    uint32_t idx;
+
+    if (!sn || sn->n == 0) {
+        return NULL;
+    }
+    s = search_alloc(host);
+    if (!s) {
+        return NULL;
+    }
+    for (uint32_t i = 0; i < sn->n; i++) {
+        lit_snode node;
+        lit_key key;
+
+        memset(&node, 0, sizeof(node));
+        node.parent = sn->parent[i];
+        node.act.kind = sn->kind[i];
+        node.act.id = sn->id[i];
+        node.act.x = sn->x[i];
+        node.act.y = sn->y[i];
+        node.act.cost = sn->cost[i];
+        key.hi = sn->key_hi[i];
+        key.lo = sn->key_lo[i];
+        node.key = key;
+        node.g = sn->g[i];
+        node.depth = sn->depth[i];
+        node.goal = sn->goal[i];
+        node.dead = sn->dead[i];
+        if (sarena_add(&s->nodes, &node, &idx) != 0 || idx != i) {
+            goto fail;
+        }
+    }
+    for (uint32_t i = 0; i < sn->n; i++) {
+        lit_key key;
+
+        key.hi = sn->key_hi[i];
+        key.lo = sn->key_lo[i];
+        if (ktab_insert(&s->seen, key, i) != 1) {
+            goto fail;
+        }
+    }
+    for (size_t i = 0; i < sn->open_n; i++) {
+        uint32_t node = sn->open[i];
+
+        if (node >= sn->n ||
+            lit_astar_push(&s->open, node,
+                           (double)sn->g[node]) != 0) {
+            goto fail;
+        }
+    }
+    s->anchor = sn->anchor;
+    s->anchor_valid = sn->anchor_valid;
+    if (s->anchor_valid && s->anchor >= sn->n) {
+        goto fail;
+    }
+    if (!s->anchor_valid) {
+        s->anchor = UINT32_MAX;
+    }
+    return s;
+fail:
+    lit_search_free(s);
+    return NULL;
+}
+
+int lit_search_save_json(const lit_search *s, const char *path)
+{
+    lit_search_snap sn;
+    int rc;
+
+    if (!s || !path || snap_from_search(s, &sn) != 0) {
+        return -1;
+    }
+    rc = json_write_snap(&sn, path);
+    snap_free(&sn);
+    return rc;
+}
+
+int lit_search_save_safetensors(const lit_search *s, const char *path)
+{
+    lit_search_snap sn;
+    int rc;
+
+    if (!s || !path || snap_from_search(s, &sn) != 0) {
+        return -1;
+    }
+    rc = st_write_snap(&sn, path);
+    snap_free(&sn);
+    return rc;
+}
+
+lit_search *lit_search_load_json(const lit_host *host, const char *path)
+{
+    jv_parser jp;
+    char *file = NULL;
+    size_t len = 0;
+    const char *p;
+    const char *end;
+    const jv *root;
+    lit_search_snap sn;
+    lit_search *s = NULL;
+
+    if (!host || !path || read_whole(path, &file, &len) != 0) {
+        return NULL;
+    }
+    memset(&jp, 0, sizeof(jp));
+    p = file;
+    end = file + len;
+    jv_ws(&p, end);
+    root = jv_value(&jp, &p, end, 0);
+    if (root) {
+        jv_ws(&p, end);
+        if (p != end) {
+            root = NULL;
+        }
+    }
+    memset(&sn, 0, sizeof(sn));
+    if (root && json_read_snap(root, &sn) == 0) {
+        s = search_from_snap(host, &sn);
+    }
+    snap_free(&sn);
+    jv_free(&jp);
+    free(file);
+    return s;
+}
+
+lit_search *lit_search_load_safetensors(const lit_host *host,
+                                        const char *path)
+{
+    jv_parser jp;
+    char *file = NULL;
+    size_t len = 0;
+    uint64_t hlen = 0;
+    const char *p;
+    const char *end;
+    const jv *root;
+    const char *data;
+    size_t dlen;
+    lit_search_snap sn;
+    lit_search *s = NULL;
+
+    if (!host || !path || read_whole(path, &file, &len) != 0 ||
+        len < 8) {
+        free(file);
+        return NULL;
+    }
+    for (int i = 0; i < 8; i++) {
+        hlen |= (uint64_t)(unsigned char)file[i] << (8 * i);
+    }
+    if (hlen < 2 || hlen > len - 8 || hlen % 8 != 0) {
+        free(file);
+        return NULL;
+    }
+    memset(&jp, 0, sizeof(jp));
+    p = file + 8;
+    end = p + hlen;
+    jv_ws(&p, end);
+    root = jv_value(&jp, &p, end, 0);
+    if (root) {
+        jv_ws(&p, end);
+        if (p != end) {
+            root = NULL;
+        }
+    }
+    data = file + 8 + hlen;
+    dlen = len - 8 - (size_t)hlen;
+    memset(&sn, 0, sizeof(sn));
+    if (root && st_read_snap(root, data, dlen, &sn) == 0) {
+        s = search_from_snap(host, &sn);
+    }
+    snap_free(&sn);
+    jv_free(&jp);
+    free(file);
+    return s;
 }
