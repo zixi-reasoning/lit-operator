@@ -454,6 +454,11 @@ class LitWorld:
         path = sess.plan(cur)
         if path:
             return w.decode(path[0]), "plan"
+        sug = getattr(w, "suggest", None)
+        if sug is not None:
+            a = sug(obs, self.rng)
+            if a is not None:
+                return a, "suggest"
         tried = {(cv.act.kind, cv.act.id, cv.act.x, cv.act.y)
                  for _i, cv in kids}
         for a in w.actions(obs):
