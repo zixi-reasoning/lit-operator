@@ -148,6 +148,8 @@ python3 demo/render_arm_3d.py
 # -> demo/lit_arm_control_3d.mp4
 ```
 
+![LITOperator 3D control](demo/lit_arm_control_3d.gif)
+
 <video controls autoplay loop muted playsinline width="100%"
        src="demo/lit_arm_control_3d.mp4"></video>
 
