@@ -108,6 +108,7 @@ Every frame is one causal edge. The episode end is the judge.
 | `sandbox/lerobot_host/` | the LeRobot host: codec, stream, pretraining, drive host, self-loop. |
 | `demo/demo.py` | one open-set decision on a synthetic world. |
 | `demo/render_arm.py` | play a pretrained tree on an SO-100 arm and render the control video. |
+| `demo/render_arm_3d.py` | the same control in a 3D orthographic frame. |
 
 ## Usage
 
@@ -138,6 +139,16 @@ open node (`g > 0`), the one-step counterfactual the tree extrapolated.
 The right panel is the joint-target control signal.
 
 [Watch the rendered control](demo/lit_arm_control.mp4)
+
+The 3D orthographic view is the same control in a real x/y/z frame
+(base yaw q0 around z, q1..q4 the pitch chain):
+
+```sh
+python3 demo/render_arm_3d.py
+# -> demo/lit_arm_control_3d.mp4
+```
+
+[Watch the 3D orthographic control](demo/lit_arm_control_3d.mp4)
 
 Train the robot world model on the community corpus (one open step, one
 action per edge):
