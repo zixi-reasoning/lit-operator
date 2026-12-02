@@ -1,12 +1,11 @@
-/* vanilla_operator.c — the generic Vanilla operator: DO node arena and
- * the A* priority queue.  The tree stores interventions, not machine
- * states: a node's state is replayed from its DO chain.  No game, no
- * ARC, no Python: the caller supplies the machine, the indices, and the
- * oracle. */
-#include "vanilla_operator.h"
+/* lit_operator.c — the LIT DO search operator: the DO node arena and
+ * the frontier scan.  The tree stores interventions, not machine
+ * states: a node's state is replayed from its DO chain.  This is the
+ * mainline for synthesis: the search path, flattened, is the program.
+ * The Coder only mines macros.  No game, no ARC, no Python: the caller
+ * supplies the machine/state, the actions, and the oracle. */
+#include "lit_operator.h"
 
-#include <float.h>
-#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,186 +120,6 @@ void lit_do_arena_free(lit_do_arena *a)
 }
 
 /* ---------------------------------------------------------------- */
-/* A* open list: binary min-heap on f = g + h with the explosion     */
-/* heuristic                                                         */
-/* ---------------------------------------------------------------- */
-
-/* The operator's heuristic, and the only heuristic: an exploding step
- * penalty h(g) = e^g - 1.  The heap ranks by f = g + h compared in the
- * negative-log domain: -log(1/(1+f)) = log1p(f) = log(e^g + g) =
- * g + log1p(g * e^-g).  log is monotone, so the order is exactly the
- * explosion's order, but the key never overflows: for large g it is g
- * itself, and e^g is never computed.  h is carried for the host,
- * clamped at DBL_MAX past the double exponent ceiling. */
-static double astar_key(double g)
-{
-    if (g <= 0.0) {
-        return 0.0;
-    }
-    return g + log1p(g * exp(-g));
-}
-
-static double astar_h(double g)
-{
-    if (g <= 0.0) {
-        return 0.0;
-    }
-    if (g > 709.0) {
-        return DBL_MAX;
-    }
-    return expm1(g);
-}
-
-static int astar_less(const lit_astar_entry *a, const lit_astar_entry *b)
-{
-    if (a->f != b->f) {
-        return a->f < b->f;
-    }
-    if (a->g != b->g) {
-        return a->g < b->g;
-    }
-    return a->seq < b->seq;
-}
-
-static void astar_sift_up(lit_astar *a, size_t i)
-{
-    lit_astar_entry e = a->v[i];
-
-    while (i > 0) {
-        size_t p = (i - 1) / 2;
-
-        if (!astar_less(&e, &a->v[p])) {
-            break;
-        }
-        a->v[i] = a->v[p];
-        i = p;
-    }
-    a->v[i] = e;
-}
-
-static void astar_sift_down(lit_astar *a, size_t i)
-{
-    lit_astar_entry e = a->v[i];
-
-    for (;;) {
-        size_t l, r, m;
-
-        if (i > (SIZE_MAX - 1) / 2) {
-            break;
-        }
-        l = i * 2 + 1;
-        if (l >= a->n) {
-            break;
-        }
-        r = l + 1;
-        m = l;
-        if (r < a->n && astar_less(&a->v[r], &a->v[l])) {
-            m = r;
-        }
-        if (!astar_less(&a->v[m], &e)) {
-            break;
-        }
-        a->v[i] = a->v[m];
-        i = m;
-    }
-    a->v[i] = e;
-}
-
-void lit_astar_init(lit_astar *a)
-{
-    memset(a, 0, sizeof(*a));
-}
-
-int lit_astar_push(lit_astar *a, uint32_t node, double g)
-{
-    lit_astar_entry e;
-
-    if (!a) {
-        return -1;
-    }
-    e.node = node;
-    e.g = g;
-    e.h = astar_h(g);
-    e.f = astar_key(g);
-    if (e.f != e.f) {          /* NaN: the step count was undefined */
-        return -1;
-    }
-    e.seq = a->seq++;
-    if (a->n == a->cap) {
-        size_t cap;
-        lit_astar_entry *v;
-
-        if (a->cap == 0) {
-            cap = 64;
-        } else {
-            if (a->cap > SIZE_MAX / 2) {
-                return -1;
-            }
-            cap = a->cap * 2;
-        }
-        if (cap > SIZE_MAX / sizeof(*v)) {
-            return -1;
-        }
-        v = realloc(a->v, cap * sizeof(*v));
-        if (!v) {
-            return -1;
-        }
-        a->v = v;
-        a->cap = cap;
-    }
-    a->v[a->n] = e;
-    astar_sift_up(a, a->n);
-    a->n++;
-    return 0;
-}
-
-int lit_astar_pop(lit_astar *a, lit_astar_entry *out)
-{
-    if (!a || a->n == 0) {
-        return -1;
-    }
-    if (out) {
-        *out = a->v[0];
-    }
-    a->n--;
-    if (a->n > 0) {
-        a->v[0] = a->v[a->n];
-        astar_sift_down(a, 0);
-    }
-    return 0;
-}
-
-const lit_astar_entry *lit_astar_peek(const lit_astar *a)
-{
-    if (!a || a->n == 0) {
-        return NULL;
-    }
-    return &a->v[0];
-}
-
-size_t lit_astar_size(const lit_astar *a)
-{
-    return a ? a->n : 0;
-}
-
-void lit_astar_clear(lit_astar *a)
-{
-    if (a) {
-        a->n = 0;
-        a->seq = 0;
-    }
-}
-
-void lit_astar_free(lit_astar *a)
-{
-    if (!a) {
-        return;
-    }
-    free(a->v);
-    memset(a, 0, sizeof(*a));
-}
-
-/* ---------------------------------------------------------------- */
 /* Flat DO tree + full machine state                                 */
 /* ---------------------------------------------------------------- */
 
@@ -328,7 +147,7 @@ static int node_index(const lit_do_arena *a, const lit_donode *node,
     return -1;
 }
 
-static int tree_alloc(vanilla_tree *t, uint32_t n, uint32_t words,
+static int tree_alloc(lit_tree *t, uint32_t n, uint32_t words,
                       uint32_t slots, uint32_t clusters, uint32_t bits)
 {
     size_t nsz = n;
@@ -371,13 +190,13 @@ static int tree_alloc(vanilla_tree *t, uint32_t n, uint32_t words,
         !t->gain || !t->weight || !t->value || !t->depth ||
         !t->root_v || !t->root_src || !t->root_gain ||
         !t->root_weight || !t->root_dist || !t->root_diff) {
-        vanilla_tree_free(t);
+        lit_tree_free(t);
         return -1;
     }
     return 0;
 }
 
-static int tree_valid(const vanilla_tree *t)
+static int tree_valid(const lit_tree *t)
 {
     if (!t || t->n == 0 || t->words == 0 || t->slots == 0 ||
         t->clusters == 0 || t->bits < 1 || t->bits > 64 ||
@@ -390,7 +209,7 @@ static int tree_valid(const vanilla_tree *t)
            t->root_weight && t->root_dist && t->root_diff;
 }
 
-int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
+int lit_tree_flatten(lit_tree *t, const lit_do_arena *a,
                          const lit_machine *root)
 {
     size_t n;
@@ -431,11 +250,11 @@ int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
         t->parent[i] = UINT32_MAX;
         if (node->parent &&
             node_index(a, node->parent, &t->parent[i]) != 0) {
-            vanilla_tree_free(t);
+            lit_tree_free(t);
             return -1;
         }
         if (t->parent[i] != UINT32_MAX && t->parent[i] >= (uint32_t)n) {
-            vanilla_tree_free(t);
+            lit_tree_free(t);
             return -1;
         }
         t->kind[i] = (uint32_t)node->op.kind;
@@ -449,7 +268,7 @@ int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
     return 0;
 }
 
-int vanilla_tree_restore(const vanilla_tree *t, uint32_t i,
+int lit_tree_restore(const lit_tree *t, uint32_t i,
                          lit_machine *m)
 {
     uint32_t *chain;
@@ -504,7 +323,7 @@ int vanilla_tree_restore(const vanilla_tree *t, uint32_t i,
     return 0;
 }
 
-void vanilla_tree_free(vanilla_tree *t)
+void lit_tree_free(lit_tree *t)
 {
     if (!t) {
         return;
@@ -526,12 +345,12 @@ void vanilla_tree_free(vanilla_tree *t)
     memset(t, 0, sizeof(*t));
 }
 
-#define VANILLA_TREE_MAGIC 0x4c495434u /* LIT4: no per-node states */
+#define LIT_TREE_MAGIC 0x4c495434u /* LIT4: no per-node states */
 
-int vanilla_tree_save(const vanilla_tree *t, const char *path)
+int lit_tree_save(const lit_tree *t, const char *path)
 {
     FILE *f;
-    uint32_t magic = VANILLA_TREE_MAGIC;
+    uint32_t magic = LIT_TREE_MAGIC;
     uint32_t n, words, slots, clusters, bits;
     int bad = 0;
 
@@ -575,7 +394,7 @@ int vanilla_tree_save(const vanilla_tree *t, const char *path)
     return bad ? -1 : 0;
 }
 
-int vanilla_tree_load(vanilla_tree *t, const char *path)
+int lit_tree_load(lit_tree *t, const char *path)
 {
     FILE *f;
     uint32_t magic;
@@ -596,7 +415,7 @@ int vanilla_tree_load(vanilla_tree *t, const char *path)
         fread(&slots, sizeof(slots), 1, f) != 1 ||
         fread(&clusters, sizeof(clusters), 1, f) != 1 ||
         fread(&bits, sizeof(bits), 1, f) != 1 ||
-        magic != VANILLA_TREE_MAGIC) {
+        magic != LIT_TREE_MAGIC) {
         fclose(f);
         return -1;
     }
@@ -632,7 +451,7 @@ int vanilla_tree_load(vanilla_tree *t, const char *path)
         }
     }
     if (bad) {
-        vanilla_tree_free(t);
+        lit_tree_free(t);
         return -1;
     }
     return 0;
@@ -659,7 +478,7 @@ static void put_u64(FILE *f, const char *name, const char *field,
     fprintf(f, "};\n");
 }
 
-int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
+int lit_tree_write_c(const lit_tree *t, const char *path,
                          const char *name)
 {
     FILE *f;
@@ -672,7 +491,7 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
     if (!f) {
         return -1;
     }
-    fprintf(f, "/* generated by the Vanilla operator: DO tree C array */\n");
+    fprintf(f, "/* generated by the LIT operator: DO tree C array */\n");
     fprintf(f, "#include <stdint.h>\n\n");
     fprintf(f, "#define %s_N %u\n", name, t->n);
     fprintf(f, "#define %s_WORDS %u\n", name, t->words);
@@ -701,21 +520,22 @@ int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
 }
 
 /* ---------------------------------------------------------------- */
-/* Generic A* program-search driver.  The operator owns the open     */
-/* list (f = g + h on the explosion heuristic), the path nodes, and  */
-/* the seen set; the host owns the game.  Nothing else is trusted:   */
-/* every counterfactual branch is expanded, and a bounded world is   */
-/* popped to exhaustion.                                             */
+/* Generic program-search driver.  The operator owns the tree (every */
+/* node carries its dynamic score), the path nodes, and the seen     */
+/* set; the host owns the game.  Nothing else is trusted: every      */
+/* counterfactual branch is expanded, and a bounded world is walked  */
+/* to exhaustion.  The goal is only the stopping condition.          */
 /* ---------------------------------------------------------------- */
 
 typedef struct {
     uint32_t parent;   /* UINT32_MAX = root */
     lit_action act;
     lit_key key;
-    uint64_t g;
+    uint64_t g;        /* the DO score accumulated along the path */
     uint32_t depth;
     uint8_t goal;
     uint8_t dead;
+    uint8_t expanded;
 } lit_snode;
 
 typedef struct {
@@ -915,7 +735,6 @@ struct lit_search {
     lit_host host;
     lit_sarena nodes;
     lit_ktab seen;
-    lit_astar open;
     lit_action *pathbuf;
     size_t pathcap;
     lit_action *actbuf;
@@ -927,7 +746,8 @@ struct lit_search {
     size_t rescap;
     lit_node_view *views;
     size_t views_cap;
-    size_t views_n;      /* views[0..views_n) are valid, nodes are append-only */
+    uint64_t *sbuf;
+    size_t scorecap;
     uint32_t anchor;
     int anchor_valid;
 };
@@ -940,12 +760,14 @@ static lit_search *search_alloc(const lit_host *host)
         (!host->eval && !host->expand)) {
         return NULL;
     }
+    if (host->score && !host->expand) {
+        return NULL;
+    }
     s = calloc(1, sizeof(*s));
     if (!s) {
         return NULL;
     }
     s->host = *host;
-    lit_astar_init(&s->open);
     s->anchor = UINT32_MAX;
     s->anchor_valid = 0;
     return s;
@@ -975,8 +797,7 @@ lit_search *lit_search_new(const lit_host *host)
     root.goal = (uint8_t)(root_goal != 0);
     root.dead = (uint8_t)(root_dead != 0);
     if (sarena_add(&s->nodes, &root, &root_idx) != 0 ||
-        ktab_insert(&s->seen, root_key, root_idx) != 1 ||
-        lit_astar_push(&s->open, root_idx, 0.0) != 0) {
+        ktab_insert(&s->seen, root_key, root_idx) != 1) {
         lit_search_free(s);
         return NULL;
     }
@@ -1000,7 +821,9 @@ static int views_ensure(lit_search *s)
         s->views = v;
         s->views_cap = n;
     }
-    for (i = s->views_n; i < n; i++) {
+    /* Refresh every view: goal, dead, and expanded are node state that
+       changes after the view was first built.  Indices stay stable. */
+    for (i = 0; i < n; i++) {
         const lit_snode *nd = &s->nodes.v[i];
 
         s->views[i].parent = nd->parent;
@@ -1009,8 +832,8 @@ static int views_ensure(lit_search *s)
         s->views[i].key = nd->key;
         s->views[i].goal = nd->goal;
         s->views[i].dead = nd->dead;
+        s->views[i].expanded = nd->expanded;
     }
-    s->views_n = n;
     return 0;
 }
 
@@ -1133,7 +956,7 @@ static int search_choose(lit_search *s, const lit_search_opts *opts,
             s->rescap = nact;
         }
         for (i = 0; i < nact; i++) {
-            uint64_t cost = s->actbuf[i].cost ? s->actbuf[i].cost : 1;
+            uint64_t cost = s->actbuf[i].cost;
 
             s->cgbuf[i] = (UINT64_MAX - parent.g < cost)
                 ? UINT64_MAX : parent.g + cost;
@@ -1179,6 +1002,214 @@ done:
     return rc == LIT_SEARCH_ERROR ? -1 : rc;
 }
 
+/* Global attention: the host scores every node of the whole tree with
+ * integer scores; the operator expands the largest by a direct
+ * comparison (ties take the earlier node).  Expanded nodes may be
+ * chosen again (backtracking) and the seen set is bypassed: every
+ * intervention creates a new branch.  Dead nodes are skipped; a chosen
+ * goal returns its path.  No float, no heuristic: only the host's
+ * numbers and the operator's compare. */
+static int search_score(lit_search *s, const lit_search_opts *opts,
+                        lit_path *out, uint64_t base_g)
+{
+    uint64_t pops = 0;
+    uint64_t max_steps = opts ? opts->max_steps : 0;
+    uint64_t max_nodes = opts ? opts->max_nodes : 0;
+    int rc = LIT_SEARCH_ERROR;
+
+    for (;;) {
+        uint32_t sel = UINT32_MAX;
+        lit_snode parent;
+        const lit_action *acts = NULL;
+        size_t nact = 0;
+        size_t plen;
+        size_t i;
+
+        if (max_nodes && pops >= max_nodes) {
+            rc = LIT_SEARCH_BUDGET;
+            break;
+        }
+        if (views_ensure(s) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (s->nodes.n > s->scorecap) {
+            uint64_t *p = realloc(s->sbuf,
+                                  s->nodes.n * sizeof(*s->sbuf));
+
+            if (!p) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->sbuf = p;
+            s->scorecap = s->nodes.n;
+        }
+        if (s->host.score(s->host.ctx, s->views, s->nodes.n,
+                          s->sbuf) != 0) {
+            rc = LIT_SEARCH_EMPTY;
+            break;
+        }
+        for (i = 0; i < s->nodes.n; i++) {
+            if (s->nodes.v[i].dead) {
+                continue;
+            }
+            if (sel == UINT32_MAX || s->sbuf[i] > s->sbuf[sel]) {
+                sel = (uint32_t)i;
+            }
+        }
+        if (sel == UINT32_MAX) {
+            rc = LIT_SEARCH_EMPTY;
+            break;
+        }
+        s->nodes.v[sel].expanded = 1;
+        parent = s->nodes.v[sel];
+        if (max_steps && parent.g - base_g > max_steps) {
+            rc = LIT_SEARCH_BUDGET;
+            break;
+        }
+        pops++;
+        if (parent.goal) {
+            if (fill_out_path(&s->nodes, sel, out) != 0) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->anchor = sel;
+            s->anchor_valid = 1;
+            rc = LIT_SEARCH_FOUND;
+            break;
+        }
+        if (s->host.seek) {
+            (void)s->host.seek(s->host.ctx, &parent.key);
+        }
+        plen = parent.depth;
+        if (plen > s->pathcap) {
+            lit_action *p;
+
+            if (plen > SIZE_MAX / sizeof(*p)) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            p = realloc(s->pathbuf, plen * sizeof(*p));
+            if (!p) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->pathbuf = p;
+            s->pathcap = plen;
+        }
+        if (build_path(&s->nodes, sel, s->pathbuf, s->pathcap,
+                       &plen) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (s->host.actions(s->host.ctx, s->pathbuf, plen, &acts,
+                            &nact) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (nact != 0 && !acts) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        if (nact > s->actcap) {
+            lit_action *p;
+
+            if (nact > SIZE_MAX / sizeof(*p)) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            p = realloc(s->actbuf, nact * sizeof(*p));
+            if (!p) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->actbuf = p;
+            s->actcap = nact;
+        }
+        if (nact != 0) {
+            memcpy(s->actbuf, acts, nact * sizeof(*s->actbuf));
+        }
+        if (nact > s->rescap) {
+            lit_key *nk = realloc(s->kbuf, nact * sizeof(*nk));
+            int *ng;
+            int *nd;
+            uint64_t *ncg;
+
+            if (!nk) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->kbuf = nk;
+            ng = realloc(s->gbuf, nact * sizeof(*ng));
+            if (!ng) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->gbuf = ng;
+            nd = realloc(s->dbuf, nact * sizeof(*nd));
+            if (!nd) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->dbuf = nd;
+            ncg = realloc(s->cgbuf, nact * sizeof(*ncg));
+            if (!ncg) {
+                rc = LIT_SEARCH_ERROR;
+                break;
+            }
+            s->cgbuf = ncg;
+            s->rescap = nact;
+        }
+        for (i = 0; i < nact; i++) {
+            uint64_t cost = s->actbuf[i].cost;
+
+            s->cgbuf[i] = (UINT64_MAX - parent.g < cost)
+                ? UINT64_MAX : parent.g + cost;
+        }
+        if (s->host.expand(s->host.ctx, s->pathbuf, plen,
+                           s->actbuf, s->cgbuf, nact,
+                           s->kbuf, s->gbuf, s->dbuf) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        for (i = 0; i < nact; i++) {
+            lit_snode child;
+            uint32_t cidx;
+
+            if (s->cgbuf[i] == UINT64_MAX) {
+                continue;
+            }
+            memset(&child, 0, sizeof(child));
+            child.parent = sel;
+            child.act = s->actbuf[i];
+            child.key = s->kbuf[i];
+            child.g = s->cgbuf[i];
+            child.depth = parent.depth + 1;
+            child.goal = (uint8_t)(s->gbuf[i] != 0);
+            child.dead = (uint8_t)(s->dbuf[i] != 0);
+            if (sarena_add(&s->nodes, &child, &cidx) != 0) {
+                rc = LIT_SEARCH_ERROR;
+                goto done;
+            }
+        }
+        if (s->host.event) {
+            s->host.event(s->host.ctx, s->pathbuf, plen, pops,
+                          s->nodes.n, 0, parent.g, 0.0, parent.goal);
+        }
+    }
+done:
+    out->pops = pops;
+    if (s->nodes.n != 0) {
+        out->nodes = s->nodes.n;
+    }
+    if (rc != LIT_SEARCH_FOUND) {
+        free(out->acts);
+        out->acts = NULL;
+        out->n = 0;
+    }
+    return rc == LIT_SEARCH_ERROR ? -1 : rc;
+}
+
 static int search_continue(lit_search *s, const lit_search_opts *opts,
                            lit_path *out)
 {
@@ -1193,52 +1224,66 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
     }
 
     if (s->anchor_valid) {
-        lit_astar_clear(&s->open);
+        size_t i;
+
         s->nodes.v[s->anchor].goal = 0;
         s->nodes.v[s->anchor].dead = 0;
         base_g = s->nodes.v[s->anchor].g;
-        /* Keep the tree; the seen set belongs to the new level. */
+        /* A new level starts from the anchor alone: every other node is
+           closed.  The tree stays; the seen set belongs to the level. */
+        for (i = 0; i < s->nodes.n; i++) {
+            s->nodes.v[i].expanded = 1;
+        }
+        s->nodes.v[s->anchor].expanded = 0;
         lit_ktab_free(&s->seen);
         if (ktab_insert(&s->seen, s->nodes.v[s->anchor].key,
                         s->anchor) != 1) {
             return -1;
         }
-        {
-            if (lit_astar_push(&s->open, s->anchor,
-                               (double)base_g) != 0) {
-                return -1;
-            }
-        }
         s->anchor_valid = 0;
     }
+    if (s->host.score) {
+        return search_score(s, opts, out, base_g);
+    }
     for (;;) {
-        lit_astar_entry e;
+        uint32_t sel = UINT32_MAX;
+        size_t frontier = 0;
         lit_snode parent;
         const lit_action *acts = NULL;
         size_t nact = 0;
         size_t plen;
         size_t i;
 
-        if (lit_astar_size(&s->open) == 0) {
+        /* The frontier is every unexpanded, non-dead node.  The next node
+           to expand is the one with the largest score, found by a direct
+           comparison; there is no open list. */
+        for (i = 0; i < s->nodes.n; i++) {
+            if (s->nodes.v[i].expanded || s->nodes.v[i].dead) {
+                continue;
+            }
+            frontier++;
+            if (sel == UINT32_MAX ||
+                s->nodes.v[i].g > s->nodes.v[sel].g) {
+                sel = (uint32_t)i;
+            }
+        }
+        if (sel == UINT32_MAX) {
             rc = LIT_SEARCH_EMPTY;
             break;
         }
-        if (lit_astar_pop(&s->open, &e) != 0) {
-            rc = LIT_SEARCH_EMPTY;
-            break;
-        }
-        parent = s->nodes.v[e.node];
+        s->nodes.v[sel].expanded = 1;
+        parent = s->nodes.v[sel];
         if (max_steps && parent.g - base_g > max_steps) {
             rc = LIT_SEARCH_BUDGET;
             break;
         }
         pops++;
         if (parent.goal) {
-            if (fill_out_path(&s->nodes, e.node, out) != 0) {
+            if (fill_out_path(&s->nodes, sel, out) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 break;
             }
-            s->anchor = e.node;
+            s->anchor = sel;
             s->anchor_valid = 1;
             rc = LIT_SEARCH_FOUND;
             break;
@@ -1270,7 +1315,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 s->pathbuf = p;
                 s->pathcap = plen;
             }
-            if (build_path(&s->nodes, e.node, s->pathbuf, s->pathcap,
+            if (build_path(&s->nodes, sel, s->pathbuf, s->pathcap,
                            &plen) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 break;
@@ -1380,15 +1425,13 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                     continue;
                 }
                 memset(&child, 0, sizeof(child));
-                child.parent = e.node;
+                child.parent = sel;
                 child.act = act;
                 child.key = ck;
                 child.g = child_g;
                 child.depth = parent.depth + 1;
                 child.goal = (uint8_t)(goal != 0);
-                if (sarena_add(&s->nodes, &child, &idx) != 0 ||
-                    lit_astar_push(&s->open, idx,
-                                   (double)child_g) != 0) {
+                if (sarena_add(&s->nodes, &child, &idx) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1396,7 +1439,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
         } else {
             for (i = 0; i < nact; i++) {
                 lit_action act = s->actbuf[i];
-                uint64_t cost = act.cost ? act.cost : 1;
+                uint64_t cost = act.cost;
                 uint64_t child_g;
                 lit_key ck = {0, 0};
                 int goal = 0;
@@ -1429,15 +1472,13 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                     continue;
                 }
                 memset(&child, 0, sizeof(child));
-                child.parent = e.node;
+                child.parent = sel;
                 child.act = act;
                 child.key = ck;
                 child.g = child_g;
                 child.depth = parent.depth + 1;
                 child.goal = (uint8_t)(goal != 0);
-                if (sarena_add(&s->nodes, &child, &idx) != 0 ||
-                    lit_astar_push(&s->open, idx,
-                                   (double)child_g) != 0) {
+                if (sarena_add(&s->nodes, &child, &idx) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1445,8 +1486,9 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
         }
         if (s->host.event) {
             s->host.event(s->host.ctx, s->pathbuf, plen, pops,
-                          s->nodes.n, lit_astar_size(&s->open),
-                          parent.g, e.f, parent.goal);
+                          s->nodes.n, frontier,
+                          parent.g, (double)parent.act.cost,
+                          parent.goal);
         }
         if (max_nodes && pops >= max_nodes) {
             rc = LIT_SEARCH_BUDGET;
@@ -1494,6 +1536,110 @@ int lit_search_run(const lit_host *host, const lit_search_opts *opts,
     return rc;
 }
 
+int lit_memory_search(const lit_host *host, const lit_search_opts *opts,
+                      lit_path *out)
+{
+    lit_action *path = NULL;
+    size_t n = 0, cap = 0;
+    uint64_t cursor = 0, step = 0;
+    int rc = LIT_SEARCH_BUDGET;
+
+    if (!host || !host->root || !host->actions || !host->eval || !out) {
+        return -1;
+    }
+    out->acts = NULL;
+    out->n = 0;
+    out->pops = 0;
+    out->nodes = 0;
+    {
+        lit_key rk;
+        int rg = 0, rd = 0;
+
+        if (host->root(host->ctx, &rk, &rg, &rd) != 0) {
+            return -1;
+        }
+        if (rg) {
+            return LIT_SEARCH_FOUND;
+        }
+    }
+    for (;;) {
+        const lit_action *acts = NULL;
+        size_t na = 0, k;
+        int chosen = -1, goal = 0;
+        lit_key ck;
+
+        if (opts && ((opts->max_steps && step >= opts->max_steps) ||
+                     (opts->max_nodes && step >= opts->max_nodes))) {
+            rc = LIT_SEARCH_BUDGET;
+            break;
+        }
+        if (host->actions(host->ctx, path, n, &acts, &na) != 0) {
+            rc = LIT_SEARCH_ERROR;
+            break;
+        }
+        out->pops++;
+        if (na == 0 || !acts) {
+            rc = LIT_SEARCH_EMPTY;
+            break;
+        }
+        {
+            size_t start = (size_t)(cursor % na);
+            uint32_t best = 0;
+
+            /* Every candidate is hard-wired to the current path; the DO
+               score is its cost.  Compare directly, take the largest;
+               there is no open list. */
+            for (k = 0; k < na; k++) {
+                size_t idx = (start + k) % na;
+                int g2 = 0, d2 = 0;
+                uint32_t score = acts[idx].cost;
+
+                if (host->eval(host->ctx, path, n, &acts[idx], step + 1,
+                               &ck, &g2, &d2) != 0 || d2) {
+                    continue;
+                }
+                if (chosen < 0 || score > best) {
+                    chosen = (int)idx;
+                    best = score;
+                    goal = g2;
+                }
+            }
+        }
+        if (chosen < 0) {
+            rc = LIT_SEARCH_EMPTY;
+            break;
+        }
+        if (n == cap) {
+            size_t nc = cap ? cap * 2 : 64;
+            lit_action *np = realloc(path, nc * sizeof(*np));
+
+            if (!np) {
+                free(path);
+                return -1;
+            }
+            path = np;
+            cap = nc;
+        }
+        path[n++] = acts[chosen];
+        cursor++;
+        step++;
+        out->nodes++;
+        if (goal) {
+            out->acts = malloc(n * sizeof(*out->acts));
+            if (!out->acts) {
+                free(path);
+                return -1;
+            }
+            memcpy(out->acts, path, n * sizeof(*out->acts));
+            out->n = n;
+            rc = LIT_SEARCH_FOUND;
+            break;
+        }
+    }
+    free(path);
+    return rc;
+}
+
 void lit_search_free(lit_search *s)
 {
     if (!s) {
@@ -1506,9 +1652,9 @@ void lit_search_free(lit_search *s)
     free(s->dbuf);
     free(s->cgbuf);
     free(s->views);
+    free(s->sbuf);
     lit_ktab_free(&s->seen);
     sarena_free(&s->nodes);
-    lit_astar_free(&s->open);
     free(s);
 }
 
@@ -1963,11 +2109,18 @@ static int snap_alloc(lit_search_snap *sn, uint32_t n, size_t open_n)
 
 static int snap_from_search(const lit_search *s, lit_search_snap *sn)
 {
-    if (!s || s->nodes.n == 0 || s->nodes.n > UINT32_MAX ||
-        s->open.n > SIZE_MAX / sizeof(uint32_t)) {
+    size_t frontier = 0;
+    size_t f = 0;
+
+    if (!s || s->nodes.n == 0 || s->nodes.n > UINT32_MAX) {
         return -1;
     }
-    if (snap_alloc(sn, (uint32_t)s->nodes.n, s->open.n) != 0) {
+    for (uint32_t i = 0; i < s->nodes.n; i++) {
+        if (!s->nodes.v[i].expanded && !s->nodes.v[i].dead) {
+            frontier++;
+        }
+    }
+    if (snap_alloc(sn, (uint32_t)s->nodes.n, frontier) != 0) {
         return -1;
     }
     for (uint32_t i = 0; i < sn->n; i++) {
@@ -1985,15 +2138,9 @@ static int snap_from_search(const lit_search *s, lit_search_snap *sn)
         sn->depth[i] = node->depth;
         sn->goal[i] = node->goal;
         sn->dead[i] = node->dead;
-    }
-    for (size_t i = 0; i < sn->open_n; i++) {
-        uint32_t node = s->open.v[i].node;
-
-        if (node >= sn->n) {
-            snap_free(sn);
-            return -1;
+        if (!node->expanded && !node->dead) {
+            sn->open[f++] = i;
         }
-        sn->open[i] = node;
     }
     sn->anchor = s->anchor;
     sn->anchor_valid = s->anchor_valid;
@@ -2479,6 +2626,7 @@ static lit_search *search_from_snap(const lit_host *host,
         node.depth = sn->depth[i];
         node.goal = sn->goal[i];
         node.dead = sn->dead[i];
+        node.expanded = 1;
         if (sarena_add(&s->nodes, &node, &idx) != 0 || idx != i) {
             goto fail;
         }
@@ -2495,11 +2643,10 @@ static lit_search *search_from_snap(const lit_host *host,
     for (size_t i = 0; i < sn->open_n; i++) {
         uint32_t node = sn->open[i];
 
-        if (node >= sn->n ||
-            lit_astar_push(&s->open, node,
-                           (double)sn->g[node]) != 0) {
+        if (node >= sn->n) {
             goto fail;
         }
+        s->nodes.v[node].expanded = 0;
     }
     s->anchor = sn->anchor;
     s->anchor_valid = sn->anchor_valid;

@@ -4,11 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-LIT: the brainless search operator. The product is the operator and its DO
-tree, nothing above it. The committed product tree is `lit/` only. Host
-adapters (games, benchmarks, code generation) live outside the product
-tree — here in `sandbox/` and `ClockNStone/`, both gitignored — and are
-linked against `lit/`, never copied into it.
+LIT: the brainless search operator (LIT). The product is one
+industrial machine with three parts — the LIT brainless executor, the
+counterfactual (DO) search operator, and the DreamCoder macro miner. The committed product tree is `lit_operator/` only. Host adapters
+live outside the product tree — here in `sandbox/` and `ClockNStone/`,
+both gitignored — and are linked against `lit_operator/`, never copied into it.
+
+The mainline is program synthesis by DO search: a search path,
+flattened, is the program -- the actions from the root to a goal are
+exactly the program text. The oracle can be a parser (a dead branch is
+an unformable prefix, a goal is a parsed program). The Coder is the
+macro miner that supplies material; it is not the mainline, and its core
+is not in the product tree yet. There is no lambda arithmetic, no ReAct
+layer, and no host-visible term type.
 
 The machine belongs on the physical machine. Everything between the cores
 and the metal — Linux, compilers, UML, brute-force translators, host
@@ -24,77 +32,106 @@ The product cores are checked from the repository root; this is the whole
 build the product tree needs:
 
 ```sh
-clang -O2 -std=c11 -Wall -Wextra -Ilit -fsyntax-only lit/*.c   # zero warnings
+clang -O2 -std=c11 -Wall -Wextra -Ilit_operator -fsyntax-only lit_operator/*.c   # zero warnings
+clang -O2 -std=c11 -Wall -Wextra -Ilit_operator lit_operator/*.c -o lit        # the product main
+./lit go 19
 ```
 
 There is no test harness in the product tree. Verification is the run
-itself: a host links `lit/` and drives `vanilla_react` (frames, tokens,
-actions) or `vanilla_operator` (the DO search). Do not add a test
-framework to the product tree. The current host is a game world; the
-book-tape natural-language host was removed.
+itself: a host links the cores and drives them. A minimal C host compiles
+every core in directly — the gitignored `sandbox/dna/dna_search.c` DNA
+host documents this pattern at the top of its source:
 
-## Product cores (`lit/`)
+```sh
+clang -O2 -std=c11 -Wall -Wextra -I../../lit_operator \
+    ../../lit_operator/lit_core.c \
+    ../../lit_operator/lit_operator.c \
+    ../../lit_operator/dense.c dna_search.c -o dna_search
+```
 
-- `lit_core.c/.h` — LITCORE, the LIT operator: a brainless hard-halt
-  operator. VF state, reconnect, strict-less weighted Hamming, the L mask,
+Do not add a test framework to the product tree.
+
+## Product cores (`lit_operator/`)
+
+- `lit_core.c/.h` — LITCORE, the LIT algebraic core: a brainless hard-halt
+  operator. A `lit_machine` is n slots × k clusters: state V, wiring
+  (src/gain/weight), the L bit mask, and the folded flat graph
+  (`flat_src`/`flat_gain`). A tick is transfer then strict-less weighted
+  Hamming reduce; `lit_machine_run` is one tick (F^64) with early halt.
+  VF state, reconnect, strict-less weighted Hamming, the L mask,
   clusters, `LIT_FLAT=6` (one tick applies F^64), `LIT_HALT=65` (the hard
   bound; a run is one tick with early halt, never more than 65). The reduce
   also retains the per-slot strict-less mask in `diff`; an observation, not
-  a semantic change. It never interprets a symbol: broadcast the
-  instruction, compute, reduce, rewire, repeat. **Do not change the
+  a semantic change. `lit_machine_run_bytecode` executes the LIT bytecode
+  (LOAD, WIRE, BROADCAST, VF_TRANSFER, HAMMING_REDUCE, HALT).
+  `lit_machine_init_borrowed` pins caller memory (nothing is copied); the
+  borrowed state is never freed. It never interprets a symbol: broadcast
+  the instruction, compute, reduce, rewire, repeat. **Do not change the
   semantics.**
-- `vanilla_operator.c/.h` — the Vanilla operator (香草算子): brute-force
-  enumeration, the most original method. Owns the DO node arena, the state
-  pool (one complete machine state per node), the A* priority queue, the
-  generic `lit_search_run` host-callback search driver (with the persistent
-  cross-level `lit_search_new` / `lit_search_continue` / `lit_search_free`
-  session), and the flat high-dimensional C array. It has no game, no
-  oracle, no seen key; the caller supplies the machine, actions, and the
-  oracle. The DO tree is the weight: one flattened C array of parent, the
-  full DO, depth, state_id, plus the complete state of every node. The
-  rank is `h = e^g − 1`, compared as `log(e^g + g)`. An optional
-  `lit_host.seek(key)` hook lets a host restore a popped node in O(1) by
-  its key; when it returns 0 the operator skips building the action path.
-- `vanilla_lambda.c/.h` — the Vanilla λ arithmetic core (香草 λ 算子盒):
-  pure lambda, a hash-consed term DAG, globally unique binder registers
-  (`#0xN`), function/operator pointer symbols (`*0xN`), Church numerals and
-  Church arithmetic, `fix` for unbounded loops, a call-by-need normalizer
-  with caller fuel, and a DreamCoder mining walk. A symbol is one braced
-  struct; a set is a braced array. `#0xN_i_j` is a contiguous
-  multidimensional register, flattened row-major (host strides, any ndim),
-  so scalars never need a pool. There is no scoring function and no host op
-  semantics. The surface writer (`vanilla_array`, `vanilla_surface`,
-  `vanilla_term_write_set`, `vanilla_term_write_surface`) prints the box's
-  high-level forms — `#S = { #0xA, *0x0 }`, the struct syntax — as a
-  read-only view; it never changes the DAG, the normalizer, or any
-  meaning. A struct is a braced set bound to a name (a register): it can
-  be declared (`#0xN;`), defined (`#0xN = { ... };`), reused as a member
-  of another struct (`#0x2 = { #0x1, *0x0 };`), and nested at any depth
-  (`{ #0xB, { #0xC } }`). A reference prints its name, never its
-  expansion, so the text can never cycle.
-- `vanilla_dream.c/.h` — the pure-dreaming DreamCoder: no task, no
-  oracle, no score, **no penalty**. Grows lambda terms one DO at a time,
-  pops the frontier in insertion order, emits every dream. The machine's
-  only penalty is exponential, `h = e^g − 1`, and it is on the total
-  number of states the caller executes — never on the lambda term. The
-  caller's halt condition is the only stop.
-- `vanilla_react.c/.h` — the ReAct frontend, a game console: observe a
-  plain frame, dream in the isolated backend, execute the latest dream on
-  the frame as Church numerals, read out, act through a plain legal-action
-  interface. Each observed frame is a state and the console key is
-  `log(e^S + S)` on the total state count `S`: the step penalty is on
-  executed states, so the loop cannot just waste steps. The host sees
-  frames, tokens, and actions only; no lambda type crosses the interface.
+- `lit_operator.c/.h` — the LIT DO search operator. A DO is one
+  intervention on a settled machine: LOAD writes a value at a slot (every
+  cluster), WIRE reconnects a slot; `lit_do_apply` does not tick, the
+  caller steps next. It owns the DO node arena (`lit_donode`, chunked at
+  `LIT_DO_CHUNK`), the generic `lit_search_run` host-callback search
+  driver, the persistent cross-level session (`lit_search_new` /
+  `lit_search_continue` / `lit_search_free`), the path-as-memory
+  `lit_memory_search`, and the flattened `lit_tree` weight array
+  (parent, the full DO, depth, plus the root machine state; every other
+  state is replayed from its DO chain; it saves as a binary sidecar or
+  emits as a static const C source). It has no game and no oracle; the
+  caller supplies the machine, actions, keys, and the oracle. The session
+  stores one node per intervention — parent index, the action, the host's
+  key, the accumulated DO score g, depth, goal/dead/expanded — plus the
+  seen hash table. Each node carries its dynamic DO score (the action's
+  cost, accumulated along the path). There is no heuristic and no estimate
+  of the goal: the goal is only the stopping condition. There is no open
+  list: the frontier is every unexpanded, non-dead node, and the next node
+  is the one with the largest score, chosen by a direct comparison. An
+  optional `lit_host.seek(key)` hook lets a host restore a popped node in
+  O(1) by its key; an optional `lit_host.choose` hook lets the host pick
+  any node (jump/backtrack) from the read-only `lit_node_view` array, with
+  the seen set bypassed. An optional `lit_host.score` hook is the global
+  attention: the host fills one integer score per node view, the operator
+  expands the largest by a direct comparison (dead nodes skipped, expanded
+  nodes may be revisited, a chosen goal returns its path). Sessions persist as JSON or safetensors
+  (`lit_search_save_json` / `lit_search_save_safetensors` and their
+  loaders) so the next continue resumes the tree. The operator never
+  interprets an action: a host action is a counterfactual intervention on
+  its own machine. The search path, flattened, is the program: the
+  actions from the root to a goal are exactly the program text.
+- `dense.c/.h` — the dense body simulator: symbols × symbols × time.
+  Nothing is materialized. Every cell is a node of a complete graph; no
+  edge is stored, and a DO names a cell by its linear index and jumps
+  there in O(1). The structural mask (cut) is a callback evaluated on
+  demand; the body stores no per-cell state. The body is dense in names,
+  sparse in memory: a search spends only the tree it walks.
+- `lit_main.c` — the product's world main: the foolproof world interface.
+  `lit [go [rows [cols]] | dense [x y z]]` exposes the world kind and
+  shape (default go 19×19), creates the dense gel, and assembles the
+  fixed LIT operator. The go world is {black,white} × {black,white} ×
+  board_cells; the board cells are the orthogonal time axis. The search
+  is global: the operator picks the next node from the whole tree, and
+  the host never walks branches. As soon as a node reaches the last time
+  slice it has stopped, and the player's IF runs at that moment. If it is
+  not a win, the global search simply continues. Winning is not a search
+  goal and never steers the search; change the one-line IF to change the
+  win. The whole tree is saved as JSON/safetensors. LIT itself is not
+  customized; hosts that provide their own main link the cores without
+  this file.
 
 ## Working notes
 
 - Keep host-only code out of `git`: `sandbox/` and `ClockNStone/` are
   gitignored on purpose. A host links the cores; it never copies them.
-- The dreamer prices nothing. If you find a penalty on a lambda term —
-  size, depth or DO steps — it is a bug: the only penalty is
-  `log(e^g + g)`, applied to the total state count `g` by the operator
-  and by the ReAct console.
-- The surface writer is a view. Struct declarations, reuse and nesting
-  change only the text; the DAG, the normalizer and every meaning stay
-  put.
-
+- The DO score is the only score. The operator never adds a size, depth,
+  or count gate of its own.
+- Selection is hard and integer: the host scores node views with
+  `uint64_t`, the operator compares; no float, no softmax in the cores.
+- The operator never interprets a symbol, a token, or an action. The host
+  supplies frames, tokens, actions, and the oracle; no term type crosses
+  the interface.
+- The tree stores interventions, not states: the only machine state kept
+  is the root, and a host restore is a replay of the path (`seek` is the
+  O(1) shortcut).
+- The retired `lit/` tree (lambda, dream, react) is deleted for good; do
+  not resurrect those files.

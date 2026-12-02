@@ -1,16 +1,19 @@
 /*
- * vanilla_operator.h — the Vanilla operator(): brute-force
- * enumeration, the most original method.  One intervention per DO
- * node.  The tree stores the interventions, not the machine states:
- * any node's state is replayed from the root DO chain on the metal.
+ * lit_operator.h — the LIT DO search operator, the mainline for
+ * program synthesis.
  *
- * A DO is one wire or one load.  The generic operator owns the DO node
- * arena, the A* priority queue, and the flat C array; the caller
- * supplies the machine, the node vector/actions, and the oracle.  There
- * is no game, no DFS engine, and no metadata hash.
+ * One intervention per DO node; the tree stores the interventions, not
+ * machine states.  A search path, flattened, is a program: the actions
+ * from the root to a goal are exactly the program text.  The Coder is
+ * the macro miner that supplies material; it is not the mainline.
+ *
+ * The operator owns the DO node arena, the frontier scan, the optional
+ * global attention (score), and the flat C array; the caller supplies
+ * the machine/state, the actions, and the oracle.  There is no game,
+ * no DFS engine, and no metadata hash.
  */
-#ifndef VANILLA_OPERATOR_H
-#define VANILLA_OPERATOR_H
+#ifndef LIT_OPERATOR_H
+#define LIT_OPERATOR_H
 
 #include "lit_core.h"
 
@@ -103,70 +106,33 @@ typedef struct {
     uint64_t *root_weight;  /* words */
     uint64_t *root_dist;    /* clusters */
     uint64_t *root_diff;    /* words */
-} vanilla_tree;
+} lit_tree;
 
-int vanilla_tree_flatten(vanilla_tree *t, const lit_do_arena *a,
+int lit_tree_flatten(lit_tree *t, const lit_do_arena *a,
                          const lit_machine *root);
 /* Replay flat-tree node i from the stored root state into m. */
-int vanilla_tree_restore(const vanilla_tree *t, uint32_t i,
+int lit_tree_restore(const lit_tree *t, uint32_t i,
                          lit_machine *m);
-void vanilla_tree_free(vanilla_tree *t);
-int vanilla_tree_save(const vanilla_tree *t, const char *path);
-int vanilla_tree_load(vanilla_tree *t, const char *path);
-int vanilla_tree_write_c(const vanilla_tree *t, const char *path,
+void lit_tree_free(lit_tree *t);
+int lit_tree_save(const lit_tree *t, const char *path);
+int lit_tree_load(lit_tree *t, const char *path);
+int lit_tree_write_c(const lit_tree *t, const char *path,
                          const char *name);
 
-/* A* open list: a binary min-heap of caller node indices ordered by
- * f = g + h, where the heuristic h is the operator's own exploding
- * step penalty, h(g) = e^g - 1.  The host has no heuristic and none is
- * trusted: the explosion is the only signal.  The heap compares f in
- * the negative-log domain, -log(1/(1+f)) = log1p(f) = log(e^g + g),
- * which is monotone in f and never overflows: the order is exactly the
- * explosion's order, but deep keys stay finite and distinguishable.
- * Ties prefer smaller g, then earlier insertion.  The caller owns g
- * and the closed set; the queue only orders.  Duplicate entries are
- * allowed: the caller skips stale pops.  There is no BFS layer. */
-typedef struct {
-    uint32_t node;   /* caller node index */
-    double f;        /* log1p(g + h): the negative-log ranking key */
-    double g;        /* step count */
-    double h;        /* e^g - 1: the operator's explosion heuristic */
-    uint64_t seq;    /* insertion order, for stable ties */
-} lit_astar_entry;
-
-typedef struct {
-    lit_astar_entry *v;
-    size_t n;
-    size_t cap;
-    uint64_t seq;
-} lit_astar;
-
-void lit_astar_init(lit_astar *a);
-int lit_astar_push(lit_astar *a, uint32_t node, double g);
-int lit_astar_pop(lit_astar *a, lit_astar_entry *out);
-const lit_astar_entry *lit_astar_peek(const lit_astar *a);
-size_t lit_astar_size(const lit_astar *a);
-void lit_astar_clear(lit_astar *a);
-void lit_astar_free(lit_astar *a);
-
-/* Generic A* program search.  The operator owns the open list, the
- * path nodes, the seen set, and the heuristic; the host owns the game.
- * The host supplies the root observation, the actions at a state, and
- * the transition/oracle; the operator never interprets an action.
- *
- * kind 0 is a primitive host action (id, plus x/y for a click), kind 1
- * is a host macro (id is its index).  cost is the expanded step cost.
- * The queue ranks by f = g + h with the operator's exploding step
- * heuristic h = e^g - 1, compared in the negative-log domain; nothing
- * else is trusted.  Keys are 128-bit host observations.  Goal is
- * checked when a node is popped; duplicates are dropped when they are
- * generated (seen set). */
+/* The tree keeps one node per DO.  Each node's score is the DO's score,
+ * accumulated along its path from the root (g); the host supplies each
+ * action's score as its cost.  There is no heuristic and no estimate of
+ * the goal: nothing predicts how far a node is from done, and the goal
+ * is only the stopping condition.  There is no open list: the next node
+ * to expand is the unexpanded node with the largest score, found by a
+ * linear comparison (< / >); ties take the earlier node.  Duplicate
+ * observations are dropped when they are generated (seen set). */
 typedef struct {
     uint32_t kind;
     uint32_t id;
     uint32_t x;
     uint32_t y;
-    uint32_t cost;
+    uint32_t cost;   /* the DO's score, accumulated into g */
 } lit_action;
 
 typedef struct {
@@ -185,11 +151,12 @@ typedef struct {
     lit_key key;
     uint8_t goal;
     uint8_t dead;
+    uint8_t expanded;  /* already expanded once (read-only) */
 } lit_node_view;
 
 /* Optional host choice.  When set on the host, the operator does not
- * pop the open list: it asks the host for any node index in [0, n) and
- * expands that node (a node already expanded may be chosen again:
+ * pick from the frontier: it asks the host for any node index in [0, n)
+ * and expands that node (a node already expanded may be chosen again:
  * backtracking).  The seen set is bypassed, so every intervention
  * creates a new branch; dead nodes are kept in the tree for the host.
  * Return 0 and write the index, or non-zero to stop the search (the
@@ -197,6 +164,19 @@ typedef struct {
  * operator only exposes the tree. */
 typedef int (*lit_choose_fn)(void *ctx, const lit_node_view *nodes,
                              size_t n, uint32_t *node);
+
+/* Optional global attention.  When set (and choose is not), the operator
+ * asks the host for one score per node of the whole tree (the same
+ * append-only view array choose sees) and expands the largest by a
+ * direct comparison; ties take the earlier node.  Dead nodes are
+ * skipped; a chosen goal returns its path.  Expanded nodes may be
+ * chosen again (backtracking) and the seen set is bypassed: every
+ * intervention creates a new branch.  The host supplies the numbers
+ * (material); the operator owns the comparison and the jump.  Return
+ * non-zero to stop the search (LIT_SEARCH_EMPTY).  Score mode requires
+ * the batch expand callback. */
+typedef int (*lit_score_fn)(void *ctx, const lit_node_view *nodes,
+                            size_t n, uint64_t *scores);
 
 typedef struct {
     void *ctx;
@@ -224,8 +204,9 @@ typedef struct {
     int (*seek)(void *ctx, const lit_key *key);
     void (*event)(void *ctx, const lit_action *path, size_t path_len,
                   uint64_t pops, uint64_t nodes, size_t open,
-                  double g, double f, int goal);
+                  double g, double score, int goal);
     lit_choose_fn choose;   /* optional: jump/backtrack policy */
+    lit_score_fn score;     /* optional: global attention (choose wins) */
 } lit_host;
 
 typedef struct {
@@ -250,10 +231,20 @@ enum {
 int lit_search_run(const lit_host *host, const lit_search_opts *opts,
                    lit_path *out);
 
-/* A persistent search session: the tree, seen set, and open list keep
- * growing.  A found path becomes the anchor for the next level; the
- * next continue clears the open list and grows from that node.  The
- * host's root callback is used once, at session creation. */
+/* Memory search: the path is the working memory.  Every step asks the
+ * host for its actions (the hard-wired neighbourhood of the current
+ * state), scores every child with the host's DO score (the action's
+ * cost), and takes the largest by a direct comparison; the goal is only
+ * the stopping condition.  No open list, no heuristic, no softmax, no
+ * learned weight.  Lives in the operator so the policy is part of the
+ * machine, not of the host. */
+int lit_memory_search(const lit_host *host, const lit_search_opts *opts,
+                      lit_path *out);
+
+/* A persistent search session: the tree and seen set keep growing.  A
+ * found path becomes the anchor for the next level; the next continue
+ * closes the rest of the tree and grows from that node.  The host's
+ * root callback is used once, at session creation. */
 typedef struct lit_search lit_search;
 lit_search *lit_search_new(const lit_host *host);
 int lit_search_continue(lit_search *s, const lit_search_opts *opts,
@@ -262,24 +253,19 @@ void lit_search_free(lit_search *s);
 void lit_path_free(lit_path *p);
 
 /* Persist a search session: the tree nodes (parent, action, key, g,
- * depth, goal, dead), the open list, and the anchor.  JSON is the
- * inspectable text form; safetensors is the tensor form, one U32/U64/U8
- * tensor per node array, little-endian.  Loading rebinds the host
- * without calling its root callback, so the next continue resumes the
- * tree; the game itself stays in the host. */
+ * depth, goal, dead), the frontier of unexpanded nodes, and the anchor.
+ * JSON is the inspectable text form; safetensors is the tensor form, one
+ * U32/U64/U8 tensor per node array, little-endian.  Loading rebinds the
+ * host without calling its root callback, so the next continue resumes
+ * the tree; the game itself stays in the host. */
 int lit_search_save_json(const lit_search *s, const char *path);
 int lit_search_save_safetensors(const lit_search *s, const char *path);
 lit_search *lit_search_load_json(const lit_host *host, const char *path);
 lit_search *lit_search_load_safetensors(const lit_host *host,
                                         const char *path);
 
-/* ---------------------------------------------------------------- */
-/* The Vanilla lambda arithmetic core lives in vanilla_lambda.h:     */
-/* terms, Church numerals, fix, the normalizer, and the mining walk. */
-/* This header is only the operator and its DO tree.                 */
-/* ---------------------------------------------------------------- */
 
 #ifdef __cplusplus
 }
 #endif
-#endif /* VANILLA_OPERATOR_H */
+#endif /* LIT_OPERATOR_H */
