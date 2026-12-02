@@ -1,17 +1,17 @@
 # LITOperator causal tree
 
-`LITOperator-community_open_pretrain.safetensors` is a snapshot of the
-LIT causal tree after an open-set pass over `lerobot/community_dataset_v3`.
+Two snapshots of the same append-only tree:
 
-- nodes: 635,998
-- seen keys: 635,458
-- open nodes: 318,269
-- last subdataset: `lerobot/community_dataset_v3/1g0rrr/demo3_frames_grab3`
-- format: safetensors, one tensor per node field (`parent`, `act_*`,
-  `key_*`, `g`, `depth`, `goal`, `dead`, `open`)
-- license: MIT
+- `LITOperator-community_open_pretrain.safetensors` — the data pass over
+  `lerobot/community_dataset_v3`: 635,998 nodes, 318,269 open.
+- `LITOperator-community_open_selfboot.safetensors` — three minutes of
+  open-set self-bootstrap on top of the data pass: 666,327 nodes
+  (+30,329), same 318,269 open frontier.
 
-Load it with the C core:
+Format: safetensors, one tensor per node field (`parent`, `act_*`,
+`key_*`, `g`, `depth`, `goal`, `dead`, `open`). License: MIT.
+
+Load a snapshot with the C core:
 
 ```c
 lit_search *s = lit_search_load_safetensors(&host, path);

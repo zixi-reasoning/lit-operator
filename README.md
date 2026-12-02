@@ -60,9 +60,14 @@ python3 lit_pretrain.py --minutes 0 \
 
 ## Weights
 
-`weights/LITOperator-community_open_pretrain.safetensors` — 635,998 nodes,
-318,269 open. Load with `lit_search_load_safetensors` in C, or inspect
-with `demo/tree_io.py`.
+- `weights/LITOperator-community_open_pretrain.safetensors` — the data
+  pass: 635,998 nodes, 318,269 open.
+- `weights/LITOperator-community_open_selfboot.safetensors` — three
+  minutes of open-set self-bootstrap on top: 666,327 nodes (+30,329),
+  same 318,269 open frontier.
+
+Load with `lit_search_load_safetensors` in C, or inspect with
+`demo/tree_io.py`.
 
 ## Usage
 
@@ -104,6 +109,6 @@ Menagerie).
   author = {Li, Zixi},
   title  = {LITOperator: the exact robot model and robot world model},
   year   = {2026},
-  url    = {https://github.com/zixi-reasoning/lit-arch}
+  url    = {https://github.com/zixi-reasoning/lit-operator}
 }
 ```
