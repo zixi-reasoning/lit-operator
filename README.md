@@ -147,15 +147,10 @@ chain):
 
 ```sh
 python3 demo/render_arm_3d.py
-# -> demo/lit_arm_control_3d.mp4
+# writes demo/lit_arm_control_3d.mp4 locally; the GIF is shown here
 ```
 
 ![LITOperator 3D control](demo/lit_arm_control_3d.gif)
-
-<video controls autoplay loop muted playsinline width="100%"
-       src="demo/lit_arm_control_3d.mp4"></video>
-
-[Open the 3D control video](demo/lit_arm_control_3d.mp4)
 
 Real LeRobot camera + MuJoCo SO-100 simulation (episode 22 of
 `00ri/so100_battery`, same joint targets).  The camera is the actual
@@ -164,12 +159,10 @@ LeRobot v3 video; the simulation is the MuJoCo Menagerie SO-100 model:
 ```sh
 pip install mujoco   # MuJoCo simulation demo
 MUJOCO_GL=cgl python3 demo/render_lerobot_sim.py
-# -> demo/lit_lerobot_sim.mp4
+# writes demo/lit_lerobot_sim.mp4 locally; the GIF is shown here
 ```
 
 ![Real LeRobot camera and MuJoCo SO-100](demo/lit_lerobot_sim.gif)
-
-[Open the real+sim video](demo/lit_lerobot_sim.mp4)
 
 Train the robot world model on the community corpus (one open step, one
 action per edge):
