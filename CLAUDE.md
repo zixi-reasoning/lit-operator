@@ -4,19 +4,20 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this repository is
 
-LIT: the brainless search operator (LIT). The product is one
-industrial machine with three parts — the LIT brainless executor, the
-counterfactual (DO) search operator, and the DreamCoder macro miner. The committed product tree is `lit_operator/` only. Host adapters
-live outside the product tree — here in `sandbox/` and `ClockNStone/`,
-both gitignored — and are linked against `lit_operator/`, never copied into it.
+LIT: the brainless search operator. The product is one unified machine
+with two faces: a **robot model** (observation + instruction -> exact
+action) and a **robot world model** (the persistent causal tree of what
+actions do). The committed product tree is `lit_operator/` only. Host
+adapters live outside the product tree — here in `sandbox/` and
+`ClockNStone/`, both gitignored — and are linked against `lit_operator/`,
+never copied into it. A macro miner (the Coder) can supply material, but
+it is not the mainline and its core is not in the product tree.
 
 The mainline is program synthesis by DO search: a search path,
 flattened, is the program -- the actions from the root to a goal are
 exactly the program text. The oracle can be a parser (a dead branch is
-an unformable prefix, a goal is a parsed program). The Coder is the
-macro miner that supplies material; it is not the mainline, and its core
-is not in the product tree yet. There is no lambda arithmetic, no ReAct
-layer, and no host-visible term type.
+an unformable prefix, a goal is a parsed program). There is no lambda
+arithmetic, no ReAct layer, and no host-visible term type.
 
 The machine belongs on the physical machine. Everything between the cores
 and the metal — Linux, compilers, UML, brute-force translators, host
@@ -25,6 +26,25 @@ cannot reach the optimum.
 
 No Python, no UML, no third-party Linux port, no build harness, no samples,
 no agent wrapper, no prompt packaging in the product tree.
+
+## The robot model and the world model
+
+- The tree is the **world model**: one node per intervention, a causal
+  edge with parent, action, key, DO score, goal/dead, child links. It
+  persists as JSON/safetensors with a progress sidecar; the host streams
+  the world in and the tree remembers it.
+- The drive host is the **robot model**: it roots a search at the current
+  observation key, supplies the tree's children plus one sampled action,
+  expands by the bound world's step (or the kinematic rule: the action
+  target is the next proprioceptive state), and judges with the task's
+  one-line IF. The first action of the found path drives; no path means
+  no action (`None`), never a fabricated one.
+- **Open set everywhere**: data ingestion pairs each observed edge with
+  one sampled counterfactual action (one open step); self-bootstrapping
+  samples one new DO per expansion; inference opens the search set from
+  the observation. There is no nearest-neighbor estimate and no
+  closed-set fallback. One open step, one sampled action: breadth, not
+  depth.
 
 ## Commands
 
@@ -133,5 +153,8 @@ Do not add a test framework to the product tree.
 - The tree stores interventions, not states: the only machine state kept
   is the root, and a host restore is a replay of the path (`seek` is the
   O(1) shortcut).
+- Open set is the product rule: one open step and one sampled action per
+  expansion. A host must not add a nearest-neighbor match or a closed-set
+  fallback; an unseen observation opens the search instead.
 - The retired `lit/` tree (lambda, dream, react) is deleted for good; do
   not resurrect those files.
