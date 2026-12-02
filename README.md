@@ -107,8 +107,7 @@ Every frame is one causal edge. The episode end is the judge.
 | `lit_operator/lit_main.c` | the product world main (`./lit go 19`, `./lit dense ...`). |
 | `sandbox/lerobot_host/` | the LeRobot host: codec, stream, pretraining, drive host, self-loop. |
 | `demo/demo.py` | one open-set decision on a synthetic world. |
-| `demo/render_arm.py` | play a pretrained tree on an SO-100 arm and render the control video. |
-| `demo/render_arm_3d.py` | the same control in a 3D orthographic frame. |
+| `demo/render_arm_3d.py` | a smooth SO-100 episode from a pretrained tree, dark 3D orthographic view. |
 
 ## Usage
 
@@ -126,22 +125,11 @@ Run the one-step open-set demo:
 make demo
 ```
 
-Render a pretrained tree on an SO-100 arm (the checkpoint is produced by
-the training command below and is not stored in git):
-
-```sh
-python3 demo/render_arm.py
-# -> demo/lit_arm_control.mp4
-```
-
-The solid arm is a data path stored in the tree; the dashed arm is an
-open node (`g > 0`), the one-step counterfactual the tree extrapolated.
-The right panel is the joint-target control signal.
-
-[Watch the rendered control](demo/lit_arm_control.mp4)
-
-The 3D orthographic view is the same control in a real x/y/z frame
-(base yaw q0 around z, q1..q4 the pitch chain):
+Render a smooth episode from a pretrained tree (the checkpoint is
+produced by the training command below and is not stored in git).  The
+selected episode sweeps the base yaw 92.7° with low jerk; the view is a
+dark 3D orthographic frame (base yaw q0 around z, q1..q4 the pitch
+chain):
 
 ```sh
 python3 demo/render_arm_3d.py

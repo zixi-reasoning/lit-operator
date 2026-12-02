@@ -1,29 +1,31 @@
 #!/usr/bin/env python3
-"""render_arm_3d.py — the pretrained tree in a 3D orthographic view.
+"""render_arm_3d.py — the pretrained tree in a pure 3D orthographic view.
 
-Same checkpoint and path as render_arm.py, but the arm lives in a 3D
-orthographic frame: base yaw q0 turns the arm around z, q1..q4 form the
-pitch chain.  Solid: the tree's data path.  Dashed: an open node (g > 0),
-the sampled counterfactual.  Right panel: the joint targets.
+Picks an episode from the tree with a wide base-yaw sweep (q0) and a low
+jerk, then renders the arm in a real x/y/z frame: base yaw q0 around z,
+q1..q4 the pitch chain.  No 2D panel, no random counterfactual ghost;
+only the smooth tree path.
 
     python demo/render_arm_3d.py
     # -> demo/lit_arm_control_3d.mp4
 """
+import argparse
 import os
-import shutil
 import sys
 
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.dirname(HERE))
 
-from render_arm import (CKPT, LINK, REPO, SUB, data_path,  # noqa: E402
-                        load_snapshot)
+from tree_io import (CKPT, LINK, REPO, SUB, chain_from,  # noqa: E402
+                     children_map, load_snapshot)
 
-ROOT = os.path.dirname(HERE)
 OUT = os.path.join(HERE, "lit_arm_control_3d.mp4")
+# episode 21 of the first subdataset: q0 range 92.7 deg, jerk 0.28
+START_NODE = 22601
+BG, FG, GRID = "#0d1117", "#c9d1d9", "#30363d"
+ARM, TRAIL = "#ff7b39", "#58a6ff"
 
 
 def fk3(a):
@@ -42,49 +44,50 @@ def fk3(a):
     return np.asarray(pts)
 
 
-def draw_arm(ax, a, ghost=False):
+def draw_arm(ax, a):
     pts = fk3(a)
-    style = "--" if ghost else "-"
-    color = "#1c7ed6" if ghost else "#d9480f"
-    alpha = 0.40 if ghost else 1.0
-    ax.plot(pts[:, 0], pts[:, 1], pts[:, 2], style, color=color,
-            linewidth=3, alpha=alpha)
-    if not ghost:
-        tip = pts[-1]
-        d = pts[-1] - pts[-2]
-        side = np.array([-d[1], d[0], 0.0])
-        side = side / (np.linalg.norm(side) + 1e-9)
-        q5 = float(a[5]) if len(a) > 5 else 0.0
-        spread = 0.018 if q5 > 0.5 else 0.007
-        for s in (-1, 1):
-            ax.plot([tip[0], tip[0] + s * spread * side[0]],
-                    [tip[1], tip[1] + s * spread * side[1]],
-                    [tip[2], tip[2] + s * spread * side[2]],
-                    "-", color="#343a40", linewidth=2)
+    ax.plot(pts[:, 0], pts[:, 1], pts[:, 2], "-", color=ARM,
+            linewidth=3.2, zorder=5)
+    tip = pts[-1]
+    d = pts[-1] - pts[-2]
+    side = np.array([-d[1], d[0], 0.0])
+    side = side / (np.linalg.norm(side) + 1e-9)
+    q5 = float(a[5]) if len(a) > 5 else 0.0
+    spread = 0.018 if q5 > 0.5 else 0.007
+    for s in (-1, 1):
+        ax.plot([tip[0], tip[0] + s * spread * side[0]],
+                [tip[1], tip[1] + s * spread * side[1]],
+                [tip[2], tip[2] + s * spread * side[2]],
+                "-", color=FG, linewidth=2, zorder=5)
 
 
 def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--start-node", type=int, default=START_NODE)
+    args = p.parse_args()
+
+    import shutil
     tmp = "/tmp/lit_ckpt_3d.safetensors"
     shutil.copyfile(CKPT, tmp)
     snap = load_snapshot(tmp)
     parent, g = snap["parent"], snap["g"]
     act_id, act_x = snap["act_id"], snap["act_x"]
-    print("tree nodes", len(parent))
+    children = children_map(parent)
+    path = chain_from(children, g, args.start_node)
+    print("tree nodes", len(parent), "start", args.start_node,
+          "path", len(path))
 
-    path, children = data_path(parent, g)
     from lit_stream import make_codec
     codec, _info = make_codec(REPO, SUB)
-    root_open = [c for c in children.get(0, []) if int(g[c]) > 0]
-    if not root_open:
-        root_open = [int(i) for i in np.nonzero(g > 0)[0][:2000]]
-    print("data path", len(path), "open ghost nodes", len(root_open))
 
     def code(i):
         return int(act_id[i]) | (int(act_x[i]) << 32)
 
-    data_acts = np.array([codec.action_vec(code(i)) for i in path])
-    ghost_acts = np.array([codec.action_vec(code(i)) for i in root_open])
-    eef = np.array([fk3(a)[-1] for a in data_acts])
+    acts = np.array([codec.action_vec(code(i)) for i in path])
+    eef = np.array([fk3(a)[-1] for a in acts])
+    print("q0 range %.1f deg  jerk %.2f"
+          % (acts[:, 0].max() - acts[:, 0].min(),
+             np.abs(np.diff(acts[:, 1:5], axis=0)).mean()))
 
     import matplotlib
     matplotlib.use("Agg")
@@ -93,46 +96,46 @@ def main():
 
     stride = max(1, len(path) // 240)
     frames = list(range(0, len(path), stride))
-    fig = plt.figure(figsize=(11, 5.4))
-    ax = fig.add_subplot(121, projection="3d")
-    ax2 = fig.add_subplot(122)
+    fig = plt.figure(figsize=(8, 8))
+    fig.patch.set_facecolor(BG)
+    fig.subplots_adjust(left=0.04, right=0.96, bottom=0.04, top=0.88)
+    ax = fig.add_subplot(111, projection="3d")
+    title = fig.text(0.5, 0.975, "", ha="center", va="top",
+                     color=FG, fontsize=10)
 
     def update(k):
         ax.cla()
+        ax.set_facecolor(BG)
         ax.set_proj_type("ortho")
-        ax.view_init(elev=22, azim=-55)
-        ax.set_xlim(-0.38, 0.38)
-        ax.set_ylim(-0.38, 0.38)
-        ax.set_zlim(0.0, 0.5)
-        ax.set_box_aspect((1, 1, 1.2))
-        ax.set_xlabel("x")
-        ax.set_ylabel("y")
-        ax.set_zlabel("z")
-        ax.grid(True, alpha=0.3)
-        ax.plot([0], [0], [0], "ko", markersize=4)
+        ax.view_init(elev=30, azim=-125)
+        ax.set_xlim(-0.40, 0.40)
+        ax.set_ylim(-0.40, 0.40)
+        ax.set_zlim(0.0, 0.50)
+        try:
+            ax.set_box_aspect((1, 1, 1.15), zoom=1.2)
+        except TypeError:
+            ax.set_box_aspect((1, 1, 1.15))
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis.pane.fill = False
+            axis.pane.set_edgecolor(BG)
+            axis.line.set_color(GRID)
+        ax.tick_params(colors=FG, labelsize=8)
+        for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+            axis.label.set_color(FG)
+        ax.grid(True, color=GRID, alpha=0.5)
+        ax.plot([0], [0], [0], "o", color=FG, markersize=5, zorder=5)
         ax.plot(eef[:k + 1, 0], eef[:k + 1, 1], eef[:k + 1, 2],
-                "-", color="#adb5bd", linewidth=1.0, alpha=0.8)
-        draw_arm(ax, data_acts[k])
-        draw_arm(ax, ghost_acts[k % len(ghost_acts)], ghost=True)
-        ax.set_title("3D orthographic: data (solid) + open (dashed)",
-                     fontsize=10)
-
-        ax2.cla()
-        ax2.plot(data_acts[:, :5], linewidth=1.0)
-        ax2.axvline(k, color="k", linewidth=1.0)
-        ax2.set_xlabel("frame")
-        ax2.set_ylabel("deg")
-        ax2.set_title("joint targets (deg)", fontsize=10)
-        ax2.grid(True, alpha=0.25)
-        ax2.legend(["q0", "q1", "q2", "q3", "q4"], fontsize=7,
-                   loc="upper right")
-        fig.suptitle("LITOperator — pretrained tree (3D ortho)  frame %d/%d"
-                     % (k, len(path) - 1), fontsize=10)
+                "-", color=TRAIL, linewidth=1.1, alpha=0.55)
+        draw_arm(ax, acts[k])
+        title.set_text("LITOperator — SO-100 / pretrained tree\n"
+                       "3D orthographic   frame %d/%d"
+                       % (k, len(path) - 1))
         return []
 
     anim = matplotlib.animation.FuncAnimation(
         fig, update, frames=frames, interval=1000 // 30, blit=False)
-    anim.save(OUT, writer=FFMpegWriter(fps=30, bitrate=2400), dpi=110)
+    anim.save(OUT, writer=FFMpegWriter(fps=30, bitrate=2400), dpi=110,
+              savefig_kwargs={"facecolor": BG})
     print("saved", OUT, os.path.getsize(OUT))
     return 0
 
