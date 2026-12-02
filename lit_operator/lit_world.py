@@ -182,6 +182,11 @@ LIT_SEARCH_BUDGET = 2
 U32 = 0xFFFFFFFF
 
 
+def manhattan(a, b):
+    """L1 distance between two positions; the wandering guard's ruler."""
+    return sum(abs(float(x) - float(y)) for x, y in zip(a, b))
+
+
 class Owner:
     """The ctypes host the operator holds; root is one level start."""
 
@@ -335,8 +340,45 @@ class LitWorld:
         self.trees_dir = trees_dir
         self.prefix = prefix
         self.rng = random.Random(seed)
+        self.pos = {}      # node -> position
+        self.walk = {}     # node -> absolute Manhattan walk from the root
+        self.pruned = 0
         if trees_dir:
             self.load()
+
+    def _pos(self, obs):
+        """Optional world.position(obs): the host's ruler, never the core's."""
+        fn = getattr(self.world, "position", None)
+        if fn is None:
+            return None
+        try:
+            p = fn(obs)
+            return tuple(float(x) for x in p) if p is not None else None
+        except Exception:
+            return None
+
+    def _root_pos(self, sess, obs):
+        p = self._pos(obs)
+        if p is not None:
+            self.pos.setdefault(sess.root_node, p)
+            self.walk.setdefault(sess.root_node, 0.0)
+
+    def _wandering(self, sess, parent, pos, walked):
+        """Absolute Manhattan triangle inequality, no parameters.
+
+        walked(A -> C) >= d(A, C) with equality exactly on a shortest
+        path.  Any excess is a detour, so the node is a water step; the
+        anchor is the session root and no window is used.
+        """
+        ppos = self.pos.get(parent)
+        if ppos is None:
+            return False, walked
+        walked += manhattan(pos, ppos)
+        root_pos = self.pos.get(sess.root_node)
+        if root_pos is None:
+            return False, walked
+        direct = manhattan(pos, root_pos)
+        return (walked > direct), walked
 
     def load_tree(self, path):
         """Load one safetensors tree as the model's world."""
@@ -432,6 +474,12 @@ class LitWorld:
               on_step=None, stop_on_win=False):
         """Tree growth: observe -> tree -> act -> step -> ingest.
 
+        A host that exposes `position(obs)` gets the Manhattan triangle
+        guard for free: walked(A -> C) > d(A, C) is a detour, so that
+        node is ingested dead and the search never plans through the
+        water step.  No window, no ratio, no threshold.  The C core
+        still only compares keys, actions, and dead flags.
+
         This is training/self-bootstrapping, not inference.  Inference
         is `program`, which returns a whole open-loop action path.
         """
@@ -440,6 +488,7 @@ class LitWorld:
         sess = self.session(w.key(obs))
         cur = sess.root_node
         sess.visits[cur] = sess.visits.get(cur, 0) + 1
+        self._root_pos(sess, obs)
         wins = deads = steps = 0
         t0 = last = time.time()
         try:
@@ -451,6 +500,7 @@ class LitWorld:
                     sess = self.session(w.key(obs))
                     cur = sess.root_node
                     sess.visits[cur] = sess.visits.get(cur, 0) + 1
+                    self._root_pos(sess, obs)
                     continue
                 if goal:
                     wins += 1
@@ -463,6 +513,7 @@ class LitWorld:
                     sess = self.session(w.key(obs))
                     cur = sess.root_node
                     sess.visits[cur] = sess.visits.get(cur, 0) + 1
+                    self._root_pos(sess, obs)
                     continue
                 kids = sess.children(cur)
                 act, why = self.choose(obs, sess, cur, kids)
@@ -473,10 +524,24 @@ class LitWorld:
                     obs = w.reset()
                     sess = self.session(w.key(obs))
                     cur = sess.root_node
+                    self._root_pos(sess, obs)
                     continue
                 g2, d2 = w.judge(obs2)
+                dead = int(d2)
+                parent = cur
+                pos = self._pos(obs2)
+                walked = self.walk.get(parent, 0.0)
+                if pos is not None:
+                    pruned, walked = self._wandering(
+                        sess, parent, pos, walked)
+                    if pruned:
+                        dead = 1
+                        self.pruned += 1
                 cur = sess.ingest(cur, w.encode(act), w.key(obs2),
-                                  int(g2), int(d2))
+                                  int(g2), dead)
+                if pos is not None:
+                    self.pos[cur] = pos
+                    self.walk[cur] = walked
                 sess.visits[cur] = sess.visits.get(cur, 0) + 1
                 obs = obs2
                 steps += 1
@@ -488,12 +553,13 @@ class LitWorld:
                 if now - last >= log_every:
                     n, u, o = sess.stats()
                     print("hb steps=%d nodes=%d unique=%d open=%d "
-                          "wins=%d deads=%d fps=%.0f"
-                          % (steps, n, u, o, wins, deads,
+                          "wins=%d deads=%d pruned=%d fps=%.0f"
+                          % (steps, n, u, o, wins, deads, self.pruned,
                              steps / (now - t0)), flush=True)
                     last = now
         finally:
             if save:
                 self.save()
         return {"steps": steps, "wins": wins, "deads": deads,
-                "sessions": len(self.sessions), "elapsed": time.time() - t0}
+                "pruned": self.pruned, "sessions": len(self.sessions),
+                "elapsed": time.time() - t0}
