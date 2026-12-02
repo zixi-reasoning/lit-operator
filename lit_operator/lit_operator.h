@@ -149,6 +149,9 @@ typedef struct {
     uint32_t depth;
     uint64_t g;
     lit_key key;
+    lit_action act;    /* the node's own opaque action */
+    uint32_t first_child;   /* UINT32_MAX = none */
+    uint32_t next_sibling;  /* UINT32_MAX = none */
     uint8_t goal;
     uint8_t dead;
     uint8_t expanded;  /* already expanded once (read-only) */
@@ -249,6 +252,24 @@ typedef struct lit_search lit_search;
 lit_search *lit_search_new(const lit_host *host);
 int lit_search_continue(lit_search *s, const lit_search_opts *opts,
                         lit_path *out);
+/* Bulk ingest one causal edge: append a node under `parent` with an
+ * opaque action, a host key, an accumulated g, and the judge flags.
+ * The node starts unexpanded, so a later continue can grow from it.
+ * The seen set records the key for the search.  Returns the new index,
+ * or UINT32_MAX on error.  The operator never interprets the action. */
+uint32_t lit_search_ingest(lit_search *s, uint32_t parent,
+                           const lit_action *act, lit_key key,
+                           uint64_t g, int goal, int dead);
+/* Follow a path's opaque actions through the tree's child links; return
+ * the node index (UINT32_MAX if a step has no matching child) and, when
+ * key is non-NULL, the node's key. */
+uint32_t lit_search_follow(const lit_search *s, const lit_action *path,
+                           size_t path_len, lit_key *key);
+/* Copy one node view: action, key, child links, flags. */
+int lit_search_node(const lit_search *s, uint32_t i, lit_node_view *out);
+/* Tree statistics: flat nodes, unique keys (seen), open heap size. */
+void lit_search_stats(const lit_search *s, uint64_t *nodes,
+                      uint64_t *unique, uint64_t *open);
 void lit_search_free(lit_search *s);
 void lit_path_free(lit_path *p);
 

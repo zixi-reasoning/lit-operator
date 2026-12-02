@@ -16,9 +16,10 @@
  *
  * The search is global.  The operator picks the next node from the whole
  * tree; the host does not walk branches.  As soon as a node reaches the
- * last time slice it has stopped; the player's IF runs at that moment.
- * If it is not a win, the global search simply continues.  Winning is
- * never a search goal.  The whole tree is saved as JSON and safetensors.
+ * last time slice it has stopped; the player's IF is the halt judge.
+ * A win is the goal and stops the search; a non-win is an ordinary leaf
+ * and the global search continues.  The whole tree is saved as JSON and
+ * safetensors.
  */
 #include "dense.h"
 #include "lit_operator.h"
@@ -26,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
     dense world;
@@ -124,6 +126,18 @@ static int host_actions(void *ctx, const lit_action *path, size_t path_len,
     return 0;
 }
 
+/* The judge is one line of IF: when a node reaches the last time slice
+ * it has stopped, and the player's IF decides whether the stop is a
+ * win.  A win is the goal (the search returns the path); a non-win is an
+ * ordinary leaf and the global search simply continues. */
+static int halt_goal(const world_host *h, const lit_action *act)
+{
+    if ((uint64_t)act->kind + 1 < h->world.steps) {
+        return 0;
+    }
+    return act->y == 0;
+}
+
 /* The world oracle has no goal; the gel cut is the only structural
  * mask.  Key is the cell, so the operator's seen set dedupes the world.
  * This is called per action, before the seen check; it has no side
@@ -147,14 +161,45 @@ static int host_eval(void *ctx, const lit_action *path, size_t path_len,
     }
     child->hi = cell;
     child->lo = 0;
-    *goal = 0;
+    *goal = halt_goal(h, act);
     *dead = dense_cut(&h->world, cell);
     return 0;
 }
 
-/* The player's win IF.  It is not a search goal: it runs only after a
- * node has stopped (the path reached the last time slice).  Replace this
- * one line to change the win judgment; the global search stays the same. */
+/* Batch expansion: one host round trip per parent instead of one per
+ * action.  The same world oracle as host_eval, filled for every action
+ * at once; this is the shape a GPU/NPU/robot host wants. */
+static int host_expand(void *ctx, const lit_action *path, size_t path_len,
+                       const lit_action *acts, const uint64_t *child_g,
+                       size_t nacts, lit_key *keys, int *goals, int *deads)
+{
+    world_host *h = ctx;
+
+    (void)path;
+    (void)path_len;
+    (void)child_g;
+    for (size_t i = 0; i < nacts; i++) {
+        uint64_t cell = dense_index(&h->world, acts[i].x, acts[i].y,
+                                    acts[i].kind);
+
+        if (cell == UINT64_MAX) {
+            keys[i].hi = 0;
+            keys[i].lo = 0;
+            goals[i] = 0;
+            deads[i] = 1;
+            continue;
+        }
+        keys[i].hi = cell;
+        keys[i].lo = 0;
+        goals[i] = halt_goal(h, &acts[i]);
+        deads[i] = dense_cut(&h->world, cell);
+    }
+    return 0;
+}
+
+/* The player's win IF, run at the halt.  A win is the halt judge and
+ * stops the search; a non-win is an ordinary leaf and the search
+ * continues.  Replace this one line to change the win judgment. */
 static int player_win(void *ctx, const lit_action *path, size_t path_len)
 {
     (void)ctx;
@@ -164,9 +209,9 @@ static int player_win(void *ctx, const lit_action *path, size_t path_len)
     return path[path_len - 1].y == 0;   /* example: last stone black */
 }
 
-/* Observation only.  The operator calls it after expanding a node; a
- * node at the last time slice has stopped, so the player's IF runs now.
- * The result is counted and never steers the global search. */
+/* Observation only.  The operator calls it after expanding a node.  The
+ * halt judge is set in eval/expand (the goal); this callback only
+ * reports the stopped nodes that were not goals. */
 static void host_event(void *ctx, const lit_action *path, size_t path_len,
                        uint64_t pops, uint64_t nodes, size_t open,
                        double g, double score, int goal)
@@ -206,6 +251,26 @@ int main(int argc, char **argv)
     lit_path path;
     lit_search *s;
     int rc;
+    int eval_mode = 0;
+    struct timespec t0, t1;
+
+    /* --eval keeps the per-action host path; the default is the batch
+       expand path.  Remove the flags so the positional world arguments
+       keep their positions. */
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--eval") == 0) {
+            eval_mode = 1;
+        } else if (strcmp(argv[i], "--expand") == 0) {
+            eval_mode = 0;
+        } else {
+            continue;
+        }
+        for (int j = i; j < argc - 1; j++) {
+            argv[j] = argv[j + 1];
+        }
+        argc--;
+        i--;
+    }
 
     if (argc > 1) {
         if (strcmp(argv[1], "dense") == 0) {
@@ -215,7 +280,7 @@ int main(int argc, char **argv)
             go = 1;
             base = 2;
         } else {
-            fprintf(stderr, "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+            fprintf(stderr, "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                     argv[0]);
             return 2;
         }
@@ -224,14 +289,14 @@ int main(int argc, char **argv)
     if (go) {
         if (argc > base && parse_u64(argv[base], &rows) != 0) {
             fprintf(stderr,
-                    "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+                    "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                     argv[0]);
             return 2;
         }
         cols = rows;
         if (argc > base + 1 && parse_u64(argv[base + 1], &cols) != 0) {
             fprintf(stderr,
-                    "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+                    "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                     argv[0]);
             return 2;
         }
@@ -248,7 +313,7 @@ int main(int argc, char **argv)
     } else {
         if (argc > base && parse_u64(argv[base], &x) != 0) {
             fprintf(stderr,
-                    "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+                    "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                     argv[0]);
             return 2;
         }
@@ -256,14 +321,14 @@ int main(int argc, char **argv)
         if (argc > base + 1) {
             if (parse_u64(argv[base + 1], &y) != 0) {
                 fprintf(stderr,
-                        "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+                        "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                         argv[0]);
                 return 2;
             }
         }
         if (argc > base + 2 && parse_u64(argv[base + 2], &z) != 0) {
             fprintf(stderr,
-                    "usage: %s [go [rows [cols]] | dense [x y z]]\n",
+                    "usage: %s [go [rows [cols]] | dense [x y z]] [--eval]\n",
                     argv[0]);
             return 2;
         }
@@ -302,13 +367,16 @@ int main(int argc, char **argv)
     printf("gel: dense\n");
     printf("cells: %llu\n", (unsigned long long)dense_cells(&h.world));
     printf("stop: judged as soon as a node reaches the last time slice\n");
-    printf("win: player IF after the stop (not a search goal)\n");
+    printf("judge: player IF at the halt (win stops, non-win continues)\n");
 
     memset(&lh, 0, sizeof(lh));
     lh.ctx = &h;
     lh.root = host_root;
     lh.actions = host_actions;
     lh.eval = host_eval;
+    if (!eval_mode) {
+        lh.expand = host_expand;
+    }
     lh.event = host_event;
 
     memset(&opts, 0, sizeof(opts));
@@ -320,7 +388,9 @@ int main(int argc, char **argv)
         host_free(&h);
         return 1;
     }
+    timespec_get(&t0, TIME_UTC);
     rc = lit_search_continue(s, &opts, &path);
+    timespec_get(&t1, TIME_UTC);
 
     printf("search: %s  pops: %llu  nodes: %llu\n",
            rc == LIT_SEARCH_EMPTY ? "exhausted (all worlds explored)" :
@@ -328,8 +398,28 @@ int main(int argc, char **argv)
            rc == LIT_SEARCH_FOUND ? "found" : "error",
            (unsigned long long)path.pops,
            (unsigned long long)path.nodes);
-    printf("wins: %llu (player IF at stopped nodes)\n",
-           (unsigned long long)h.wins);
+    {
+        long long ns = (long long)(t1.tv_sec - t0.tv_sec) * 1000000000LL +
+                       (t1.tv_nsec - t0.tv_nsec);
+        double nodes = (double)path.nodes;
+
+        if (ns < 0) {
+            ns = 0;
+        }
+        printf("time: %.3f ms  %.1f ns/node  %.0f nodes/s  [%s]\n",
+               (double)ns / 1e6,
+               path.nodes ? (double)ns / nodes : 0.0,
+               ns ? nodes * 1e9 / (double)ns : 0.0,
+               eval_mode ? "eval" : "expand");
+    }
+    if (rc == LIT_SEARCH_FOUND && path.n > 0) {
+        const lit_action *last = &path.acts[path.n - 1];
+
+        printf("halt: depth %zu  last cell (%u,%u,%u)  judge: win\n",
+               path.n, last->kind, last->x, last->y);
+    } else {
+        printf("judge: no win at the halt; the search would continue\n");
+    }
 
     snprintf(json_path, sizeof(json_path), "%s.json", stem);
     snprintf(st_path, sizeof(st_path), "%s.safetensors", stem);

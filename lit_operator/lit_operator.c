@@ -533,6 +533,8 @@ typedef struct {
     lit_key key;
     uint64_t g;        /* the DO score accumulated along the path */
     uint32_t depth;
+    uint32_t first_child;   /* UINT32_MAX = none */
+    uint32_t next_sibling;  /* UINT32_MAX = none */
     uint8_t goal;
     uint8_t dead;
     uint8_t expanded;
@@ -573,6 +575,8 @@ static int sarena_add(lit_sarena *a, const lit_snode *node,
         a->cap = cap;
     }
     a->v[a->n] = *node;
+    a->v[a->n].first_child = UINT32_MAX;
+    a->v[a->n].next_sibling = UINT32_MAX;
     *idx = (uint32_t)a->n;
     a->n++;
     return 0;
@@ -735,6 +739,9 @@ struct lit_search {
     lit_host host;
     lit_sarena nodes;
     lit_ktab seen;
+    uint32_t *heap;      /* max-heap of frontier node indices */
+    size_t heap_n;
+    size_t heap_cap;
     lit_action *pathbuf;
     size_t pathcap;
     lit_action *actbuf;
@@ -751,6 +758,113 @@ struct lit_search {
     uint32_t anchor;
     int anchor_valid;
 };
+
+/* Max-heap of flat node indices: the top is the unexpanded, non-dead
+ * node with the largest g; ties take the smaller index.  The frontier
+ * is this heap, not a linear scan.  The comparison is the same direct
+ * comparison the operator always used, only now in O(log n). */
+static int heap_better(const lit_sarena *a, uint32_t x, uint32_t y)
+{
+    const lit_snode *nx = &a->v[x];
+    const lit_snode *ny = &a->v[y];
+
+    if (nx->g != ny->g) {
+        return nx->g > ny->g;
+    }
+    return x < y;
+}
+
+static int heap_push(lit_search *s, uint32_t idx)
+{
+    size_t i;
+
+    if (s->heap_n == s->heap_cap) {
+        size_t cap = s->heap_cap ? s->heap_cap * 2 : 1024;
+        uint32_t *h;
+
+        if (cap < s->heap_cap || cap > SIZE_MAX / sizeof(*h)) {
+            return -1;
+        }
+        h = realloc(s->heap, cap * sizeof(*h));
+        if (!h) {
+            return -1;
+        }
+        s->heap = h;
+        s->heap_cap = cap;
+    }
+    i = s->heap_n++;
+    s->heap[i] = idx;
+    while (i > 0) {
+        size_t p = (i - 1) / 2;
+        uint32_t t;
+
+        if (heap_better(&s->nodes, s->heap[p], s->heap[i])) {
+            break;
+        }
+        t = s->heap[p];
+        s->heap[p] = s->heap[i];
+        s->heap[i] = t;
+        i = p;
+    }
+    return 0;
+}
+
+static uint32_t heap_pop(lit_search *s)
+{
+    uint32_t top;
+    size_t i = 0;
+
+    if (s->heap_n == 0) {
+        return UINT32_MAX;
+    }
+    top = s->heap[0];
+    s->heap[0] = s->heap[--s->heap_n];
+    for (;;) {
+        size_t l = i * 2 + 1;
+        size_t r = l + 1;
+        size_t best = i;
+        uint32_t t;
+
+        if (l < s->heap_n &&
+            heap_better(&s->nodes, s->heap[l], s->heap[best])) {
+            best = l;
+        }
+        if (r < s->heap_n &&
+            heap_better(&s->nodes, s->heap[r], s->heap[best])) {
+            best = r;
+        }
+        if (best == i) {
+            break;
+        }
+        t = s->heap[best];
+        s->heap[best] = s->heap[i];
+        s->heap[i] = t;
+        i = best;
+    }
+    return top;
+}
+
+static void link_child(lit_search *s, uint32_t parent, uint32_t child)
+{
+    s->nodes.v[child].next_sibling = s->nodes.v[parent].first_child;
+    s->nodes.v[parent].first_child = child;
+}
+
+/* Append a child, link it into the parent's child list, and push it on
+ * the open heap unless it is dead.  This is the one place a node enters
+ * the tree, so the child links and the heap can never disagree. */
+static int add_child(lit_search *s, uint32_t parent,
+                     const lit_snode *child, uint32_t *idx)
+{
+    if (sarena_add(&s->nodes, child, idx) != 0) {
+        return -1;
+    }
+    link_child(s, parent, *idx);
+    if (!child->dead && heap_push(s, *idx) != 0) {
+        return -1;
+    }
+    return 0;
+}
 
 static lit_search *search_alloc(const lit_host *host)
 {
@@ -797,16 +911,64 @@ lit_search *lit_search_new(const lit_host *host)
     root.goal = (uint8_t)(root_goal != 0);
     root.dead = (uint8_t)(root_dead != 0);
     if (sarena_add(&s->nodes, &root, &root_idx) != 0 ||
-        ktab_insert(&s->seen, root_key, root_idx) != 1) {
+        ktab_insert(&s->seen, root_key, root_idx) != 1 ||
+        heap_push(s, root_idx) != 0) {
         lit_search_free(s);
         return NULL;
     }
     return s;
 }
 
+/* Bulk ingest one causal edge.  The node is just another flat-tree
+ * node: parent index, opaque action, host key, accumulated g, judge
+ * flags.  It starts unexpanded, so a later continue can grow from it;
+ * the seen set records the key so the search keeps its dedupe.  The
+ * operator never interprets the action or the key. */
+uint32_t lit_search_ingest(lit_search *s, uint32_t parent,
+                           const lit_action *act, lit_key key,
+                           uint64_t g, int goal, int dead)
+{
+    lit_snode node;
+    uint32_t idx;
+
+    if (!s || !act || parent >= s->nodes.n) {
+        return UINT32_MAX;
+    }
+    memset(&node, 0, sizeof(node));
+    node.parent = parent;
+    node.act = *act;
+    node.key = key;
+    node.g = g;
+    node.depth = s->nodes.v[parent].depth + 1;
+    node.goal = (uint8_t)(goal != 0);
+    node.dead = (uint8_t)(dead != 0);
+    node.expanded = 0;
+    if (add_child(s, parent, &node, &idx) != 0) {
+        return UINT32_MAX;
+    }
+    if (ktab_insert(&s->seen, key, idx) < 0) {
+        return UINT32_MAX;
+    }
+    return idx;
+}
+
 /* Extend the read-only node views by the delta [views_n, nodes.n).  Nodes
  * are append-only, so an index always means the same node and the host
  * only has to look at the new tail. */
+static void view_fill(const lit_snode *nd, lit_node_view *v)
+{
+    v->parent = nd->parent;
+    v->depth = nd->depth;
+    v->g = nd->g;
+    v->key = nd->key;
+    v->act = nd->act;
+    v->first_child = nd->first_child;
+    v->next_sibling = nd->next_sibling;
+    v->goal = nd->goal;
+    v->dead = nd->dead;
+    v->expanded = nd->expanded;
+}
+
 static int views_ensure(lit_search *s)
 {
     size_t n = s->nodes.n;
@@ -824,17 +986,65 @@ static int views_ensure(lit_search *s)
     /* Refresh every view: goal, dead, and expanded are node state that
        changes after the view was first built.  Indices stay stable. */
     for (i = 0; i < n; i++) {
-        const lit_snode *nd = &s->nodes.v[i];
-
-        s->views[i].parent = nd->parent;
-        s->views[i].depth = nd->depth;
-        s->views[i].g = nd->g;
-        s->views[i].key = nd->key;
-        s->views[i].goal = nd->goal;
-        s->views[i].dead = nd->dead;
-        s->views[i].expanded = nd->expanded;
+        view_fill(&s->nodes.v[i], &s->views[i]);
     }
     return 0;
+}
+
+uint32_t lit_search_follow(const lit_search *s, const lit_action *path,
+                           size_t path_len, lit_key *key)
+{
+    uint32_t node = 0;
+    size_t i;
+
+    if (!s || !path || s->nodes.n == 0) {
+        return UINT32_MAX;
+    }
+    for (i = 0; i < path_len; i++) {
+        uint32_t c = s->nodes.v[node].first_child;
+
+        while (c != UINT32_MAX) {
+            if (memcmp(&s->nodes.v[c].act, &path[i],
+                       sizeof(lit_action)) == 0) {
+                break;
+            }
+            c = s->nodes.v[c].next_sibling;
+        }
+        if (c == UINT32_MAX) {
+            return UINT32_MAX;
+        }
+        node = c;
+    }
+    if (key) {
+        *key = s->nodes.v[node].key;
+    }
+    return node;
+}
+
+int lit_search_node(const lit_search *s, uint32_t i, lit_node_view *out)
+{
+    if (!s || !out || i >= s->nodes.n) {
+        return -1;
+    }
+    view_fill(&s->nodes.v[i], out);
+    return 0;
+}
+
+void lit_search_stats(const lit_search *s, uint64_t *nodes,
+                      uint64_t *unique, uint64_t *open)
+{
+    if (!s) {
+        return;
+    }
+    if (nodes) {
+        *nodes = (uint64_t)s->nodes.n;
+    }
+    if (unique) {
+        *unique = (uint64_t)s->seen.n;
+    }
+    if (open) {
+        *open = (uint64_t)s->heap_n;
+    }
 }
 
 /* Host-chosen interventions: the operator exposes the whole tree and the
@@ -982,7 +1192,7 @@ static int search_choose(lit_search *s, const lit_search_opts *opts,
             child.depth = parent.depth + 1;
             child.goal = (uint8_t)(s->gbuf[i] != 0);
             child.dead = (uint8_t)(s->dbuf[i] != 0);
-            if (sarena_add(&s->nodes, &child, &cidx) != 0) {
+            if (add_child(s, idx, &child, &cidx) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 goto done;
             }
@@ -1187,7 +1397,7 @@ static int search_score(lit_search *s, const lit_search_opts *opts,
             child.depth = parent.depth + 1;
             child.goal = (uint8_t)(s->gbuf[i] != 0);
             child.dead = (uint8_t)(s->dbuf[i] != 0);
-            if (sarena_add(&s->nodes, &child, &cidx) != 0) {
+            if (add_child(s, sel, &child, &cidx) != 0) {
                 rc = LIT_SEARCH_ERROR;
                 goto done;
             }
@@ -1235,6 +1445,10 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
             s->nodes.v[i].expanded = 1;
         }
         s->nodes.v[s->anchor].expanded = 0;
+        s->heap_n = 0;
+        if (heap_push(s, s->anchor) != 0) {
+            return -1;
+        }
         lit_ktab_free(&s->seen);
         if (ktab_insert(&s->seen, s->nodes.v[s->anchor].key,
                         s->anchor) != 1) {
@@ -1246,27 +1460,19 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
         return search_score(s, opts, out, base_g);
     }
     for (;;) {
-        uint32_t sel = UINT32_MAX;
-        size_t frontier = 0;
+        uint32_t sel;
+        size_t frontier;
         lit_snode parent;
         const lit_action *acts = NULL;
         size_t nact = 0;
         size_t plen;
         size_t i;
 
-        /* The frontier is every unexpanded, non-dead node.  The next node
-           to expand is the one with the largest score, found by a direct
-           comparison; there is no open list. */
-        for (i = 0; i < s->nodes.n; i++) {
-            if (s->nodes.v[i].expanded || s->nodes.v[i].dead) {
-                continue;
-            }
-            frontier++;
-            if (sel == UINT32_MAX ||
-                s->nodes.v[i].g > s->nodes.v[sel].g) {
-                sel = (uint32_t)i;
-            }
-        }
+        /* The frontier is the max-heap.  Its top is the unexpanded,
+           non-dead node with the largest score; ties take the earlier
+           node.  The open pool grows and shrinks with the tree. */
+        frontier = s->heap_n;
+        sel = heap_pop(s);
         if (sel == UINT32_MAX) {
             rc = LIT_SEARCH_EMPTY;
             break;
@@ -1431,7 +1637,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 child.g = child_g;
                 child.depth = parent.depth + 1;
                 child.goal = (uint8_t)(goal != 0);
-                if (sarena_add(&s->nodes, &child, &idx) != 0) {
+                if (add_child(s, sel, &child, &idx) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1478,7 +1684,7 @@ static int search_continue(lit_search *s, const lit_search_opts *opts,
                 child.g = child_g;
                 child.depth = parent.depth + 1;
                 child.goal = (uint8_t)(goal != 0);
-                if (sarena_add(&s->nodes, &child, &idx) != 0) {
+                if (add_child(s, sel, &child, &idx) != 0) {
                     rc = LIT_SEARCH_ERROR;
                     goto done;
                 }
@@ -1653,6 +1859,7 @@ void lit_search_free(lit_search *s)
     free(s->cgbuf);
     free(s->views);
     free(s->sbuf);
+    free(s->heap);
     lit_ktab_free(&s->seen);
     sarena_free(&s->nodes);
     free(s);
@@ -2631,6 +2838,13 @@ static lit_search *search_from_snap(const lit_host *host,
             goto fail;
         }
     }
+    for (uint32_t i = 1; i < sn->n; i++) {
+        uint32_t p = s->nodes.v[i].parent;
+
+        if (p != UINT32_MAX && p < i) {
+            link_child(s, p, i);
+        }
+    }
     for (uint32_t i = 0; i < sn->n; i++) {
         lit_key key;
 
@@ -2647,6 +2861,11 @@ static lit_search *search_from_snap(const lit_host *host,
             goto fail;
         }
         s->nodes.v[node].expanded = 0;
+    }
+    for (size_t i = 0; i < sn->open_n; i++) {
+        if (heap_push(s, sn->open[i]) != 0) {
+            goto fail;
+        }
     }
     s->anchor = sn->anchor;
     s->anchor_valid = sn->anchor_valid;
