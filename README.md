@@ -97,6 +97,17 @@ and wheel RPMs. Simulation corpora are excluded.
 
 Every frame is one causal edge. The episode end is the judge.
 
+## Weights
+
+The released checkpoint is
+`weights/LITOperator-community_open_pretrain.safetensors`: 535,140 nodes,
+267,799 open, after reaching the subdataset
+`1g0rrr/demo2_upart_peeloff`. Load it with
+`lit_search_load_safetensors` in C, or inspect/play it with
+`demo/tree_io.py` and `demo/render_arm_3d.py`. The tree is append-only:
+node indices are stable across snapshots. Duplicate keys are intentional
+in an open-set tree (a sampled counterfactual can land on a seen state).
+
 ## Repository layout
 
 | path | role |
@@ -108,6 +119,7 @@ Every frame is one causal edge. The episode end is the judge.
 | `sandbox/lerobot_host/` | the LeRobot host: codec, stream, pretraining, drive host, self-loop. |
 | `demo/demo.py` | one open-set decision on a synthetic world. |
 | `demo/render_arm_3d.py` | a smooth SO-100 episode from a pretrained tree, dark 3D orthographic view. |
+| `weights/` | the released causal tree checkpoint (safetensors) and its progress label. |
 
 ## Usage
 
@@ -136,7 +148,10 @@ python3 demo/render_arm_3d.py
 # -> demo/lit_arm_control_3d.mp4
 ```
 
-[Watch the 3D orthographic control](demo/lit_arm_control_3d.mp4)
+<video controls autoplay loop muted playsinline width="100%"
+       src="demo/lit_arm_control_3d.mp4"></video>
+
+[Open the 3D control video](demo/lit_arm_control_3d.mp4)
 
 Train the robot world model on the community corpus (one open step, one
 action per edge):

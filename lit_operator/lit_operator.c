@@ -2850,7 +2850,10 @@ static lit_search *search_from_snap(const lit_host *host,
 
         key.hi = sn->key_hi[i];
         key.lo = sn->key_lo[i];
-        if (ktab_insert(&s->seen, key, i) != 1) {
+        /* Open-set trees deliberately contain duplicate keys (a sampled
+         * counterfactual can land on a seen state).  The seen table keeps
+         * the first node; a duplicate is not a load error. */
+        if (ktab_insert(&s->seen, key, i) < 0) {
             goto fail;
         }
     }

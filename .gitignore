@@ -17,6 +17,7 @@ CLAUDE.md
 *.pyc
 __pycache__/
 .lit_cache/
+/lit
 
 # large external trees
 StringQuartets-4.0.0/
