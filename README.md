@@ -60,8 +60,8 @@ python3 lit_pretrain.py --minutes 0 \
 
 ## Weights
 
-`weights/LITOperator-community_open_pretrain.safetensors` — 535,140 nodes,
-267,799 open. Load with `lit_search_load_safetensors` in C, or inspect
+`weights/LITOperator-community_open_pretrain.safetensors` — 635,998 nodes,
+318,269 open. Load with `lit_search_load_safetensors` in C, or inspect
 with `demo/tree_io.py`.
 
 ## Usage

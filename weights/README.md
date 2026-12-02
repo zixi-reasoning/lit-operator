@@ -3,10 +3,10 @@
 `LITOperator-community_open_pretrain.safetensors` is a snapshot of the
 LIT causal tree after an open-set pass over `lerobot/community_dataset_v3`.
 
-- nodes: 535,140
-- seen keys: 534,682
-- open nodes: 267,799
-- last subdataset: `lerobot/community_dataset_v3/1g0rrr/demo2_upart_peeloff`
+- nodes: 635,998
+- seen keys: 635,458
+- open nodes: 318,269
+- last subdataset: `lerobot/community_dataset_v3/1g0rrr/demo3_frames_grab3`
 - format: safetensors, one tensor per node field (`parent`, `act_*`,
   `key_*`, `g`, `depth`, `goal`, `dead`, `open`)
 - license: MIT
