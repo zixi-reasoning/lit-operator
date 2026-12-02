@@ -81,19 +81,13 @@ make lib
 make demo
 ```
 
-Render the real LeRobot camera next to the MuJoCo SO-100 simulation
-(local MP4; the GIF above is the card):
-
-```sh
-pip install mujoco
-MUJOCO_GL=cgl python3 demo/render_lerobot_sim.py
-```
-
 ## Examples
 
-- `lit_operator/` — the C core.
+- `lit_operator/` — the C cores and the open-loop world model
+  (`lit_world.py`).
 - `sandbox/lerobot_host/` — the LeRobot host.
-- `demo/render_lerobot_sim.py` — real camera + MuJoCo SO-100.
+- `sandbox/lit_robot.py` — the foolproof robot interface (`program()`).
+- `demo/tree_io.py` — snapshot inspector.
 
 ## Safety
 
@@ -102,8 +96,7 @@ workspace, and hardware-stop limits on the robot.
 
 ## License
 
-MIT. The SO-100 model under `demo/so_arm100/` is Apache-2.0 (MuJoCo
-Menagerie).
+MIT.
 
 ## Citation
 
