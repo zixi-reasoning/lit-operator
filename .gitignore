@@ -14,6 +14,8 @@ CLAUDE.md
 *.log
 *.so
 *.dylib
+*.pyc
+__pycache__/
 .lit_cache/
 
 # large external trees
