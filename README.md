@@ -27,6 +27,8 @@ action, no nearest-neighbor estimate.
 
 ![Real LeRobot camera and MuJoCo SO-100](demo/lit_lerobot_sim.gif)
 
+![LITOperator architecture](demo/LITOperator_architecture.png)
+
 ## Contract
 
 - State: 64 u64 slots; cameras 8x8 hard hashes; instruction hash; raw
