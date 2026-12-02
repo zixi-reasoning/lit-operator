@@ -19,7 +19,7 @@ __pycache__/
 .lit_cache/
 /lit
 *.mp4
-*.safetensors
+*.progress
 
 # large external trees
 StringQuartets-4.0.0/

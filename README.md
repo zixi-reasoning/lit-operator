@@ -48,8 +48,8 @@ python3 lit_pretrain.py --minutes 0 \
     --checkpoint-every 10 --out community_open
 ```
 
-Resume from the safetensors checkpoint (the progress sidecar supplies
-`--start-root`):
+Resume from the safetensors checkpoint (add `--start-root <subdataset>`
+to resume in the middle of the pass):
 
 ```sh
 python3 lit_pretrain.py --minutes 0 \
@@ -66,6 +66,7 @@ python3 lit_pretrain.py --minutes 0 \
   minutes of open-set self-bootstrap on top: 666,327 nodes (+30,329),
   same 318,269 open frontier.
 
+Both snapshots are in this repository under `weights/` and on the Hub.
 Load with `lit_search_load_safetensors` in C, or inspect with
 `demo/tree_io.py`.
 
