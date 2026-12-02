@@ -1,12 +1,35 @@
+# Claude / assistant state
+.claude/
+CLAUDE.md
+.codex/
+.cursor/
+
+# OS / editor
+.DS_Store
+.vscode/
+
+# build artifacts
 *.o
 *.wasm
 *.log
-.DS_Store
-.vscode/
+*.so
+*.dylib
 .lit_cache/
-sandbox/
-ClockNStone/
+
+# large external trees
 StringQuartets-4.0.0/
 cosmopedia-100k/
+data/
+sandbox/third_party/
 
-data
+# host runtime artifacts (the host code itself stays tracked)
+sandbox/lerobot_host/__pycache__/
+sandbox/lerobot_host/*.pyc
+sandbox/lerobot_host/.env
+sandbox/lerobot_host/*.safetensors
+sandbox/lerobot_host/*.npz
+sandbox/lerobot_host/*.progress
+sandbox/lerobot_host/community*.json
+sandbox/lerobot_host/pretrain*.json
+sandbox/lerobot_host/lit_go.*
+sandbox/lerobot_host/lit_libero.json

@@ -1,0 +1,5 @@
+numpy
+av
+pyarrow
+huggingface_hub
+# optional: lerobot (only for the EarthRover body adapter)
