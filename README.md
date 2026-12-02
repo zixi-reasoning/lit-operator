@@ -119,6 +119,8 @@ in an open-set tree (a sampled counterfactual can land on a seen state).
 | `sandbox/lerobot_host/` | the LeRobot host: codec, stream, pretraining, drive host, self-loop. |
 | `demo/demo.py` | one open-set decision on a synthetic world. |
 | `demo/render_arm_3d.py` | a smooth SO-100 episode from a pretrained tree, dark 3D orthographic view. |
+| `demo/render_lerobot_sim.py` | real LeRobot top camera next to a MuJoCo SO-100 simulation, same joint targets. |
+| `demo/so_arm100/` | the MuJoCo Menagerie SO-100 model (Apache-2.0). |
 | `weights/` | the released causal tree checkpoint (safetensors) and its progress label. |
 
 ## Usage
@@ -154,6 +156,20 @@ python3 demo/render_arm_3d.py
        src="demo/lit_arm_control_3d.mp4"></video>
 
 [Open the 3D control video](demo/lit_arm_control_3d.mp4)
+
+Real LeRobot camera + MuJoCo SO-100 simulation (episode 22 of
+`00ri/so100_battery`, same joint targets).  The camera is the actual
+LeRobot v3 video; the simulation is the MuJoCo Menagerie SO-100 model:
+
+```sh
+pip install mujoco   # MuJoCo simulation demo
+MUJOCO_GL=cgl python3 demo/render_lerobot_sim.py
+# -> demo/lit_lerobot_sim.mp4
+```
+
+![Real LeRobot camera and MuJoCo SO-100](demo/lit_lerobot_sim.gif)
+
+[Open the real+sim video](demo/lit_lerobot_sim.mp4)
 
 Train the robot world model on the community corpus (one open step, one
 action per edge):
