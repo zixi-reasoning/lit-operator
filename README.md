@@ -14,7 +14,7 @@ datasets:
 - lerobot/community_dataset_v3
 ---
 
-# LITOperator
+# LITOperator = Li Tsz-kai's Typeball Operator
 
 LITOperator is an exact robot model and robot world model. A small C
 operator turns an observation and an instruction into exact action, and
