@@ -367,20 +367,19 @@ class LitWorld:
         """Absolute Manhattan triangle inequality, no parameters.
 
         walked(A -> C) >= d(A, C) with equality exactly on a shortest
-        path.  Any excess is a detour, and a zero-length step is standing
-        still; both are water steps.  The anchor is the session root and
-        no window is used.
+        path.  Any excess is a detour; standing still is allowed, because
+        the state itself can change while the position does not.  The
+        anchor is the session root and no window is used.
         """
         ppos = self.pos.get(parent)
         if ppos is None:
             return False, walked
-        step = manhattan(pos, ppos)
-        walked += step
+        walked += manhattan(pos, ppos)
         root_pos = self.pos.get(sess.root_node)
         if root_pos is None:
             return False, walked
         direct = manhattan(pos, root_pos)
-        return (step == 0 or walked > direct), walked
+        return (walked > direct), walked
 
     def load_tree(self, path):
         """Load one safetensors tree as the model's world."""
@@ -477,11 +476,11 @@ class LitWorld:
         """Tree growth: observe -> tree -> act -> step -> ingest.
 
         A host that exposes `position(obs)` gets the Manhattan triangle
-        guard for free: walked(A -> C) > d(A, C) is a detour and a
-        zero-length step is standing still, so that node is ingested dead
-        and the search never plans through the water step.  No window,
-        no ratio, no threshold.  The C core still only compares keys,
-        actions, and dead flags.
+        guard for free: walked(A -> C) > d(A, C) is a detour, so that
+        node is ingested dead and the search never plans through the
+        water step.  Standing still is allowed: the position need not
+        change while the state does.  No window, no ratio, no threshold.
+        The C core still only compares keys, actions, and dead flags.
 
         This is training/self-bootstrapping, not inference.  Inference
         is `program`, which returns a whole open-loop action path.
