@@ -35,6 +35,8 @@ The product core is `lit_operator/` (C only). Host adapters live in
 `sandbox/lerobot_host/` and link the core; they are never copied into
 it. The demo is `demo/demo.py`.
 
+![LITOperator architecture](LITOperator_architecture.png)
+
 ## Observation and action contract
 
 - **Observation** — 64 u64 slots. Numeric dims take one slot each, raw
@@ -105,6 +107,7 @@ Every frame is one causal edge. The episode end is the judge.
 | `lit_operator/lit_main.c` | the product world main (`./lit go 19`, `./lit dense ...`). |
 | `sandbox/lerobot_host/` | the LeRobot host: codec, stream, pretraining, drive host, self-loop. |
 | `demo/demo.py` | one open-set decision on a synthetic world. |
+| `demo/render_arm.py` | play a pretrained tree on an SO-100 arm and render the control video. |
 
 ## Usage
 
@@ -121,6 +124,20 @@ Run the one-step open-set demo:
 ```sh
 make demo
 ```
+
+Render a pretrained tree on an SO-100 arm (the checkpoint is produced by
+the training command below and is not stored in git):
+
+```sh
+python3 demo/render_arm.py
+# -> demo/lit_arm_control.mp4
+```
+
+The solid arm is a data path stored in the tree; the dashed arm is an
+open node (`g > 0`), the one-step counterfactual the tree extrapolated.
+The right panel is the joint-target control signal.
+
+[Watch the rendered control](demo/lit_arm_control.mp4)
 
 Train the robot world model on the community corpus (one open step, one
 action per edge):
